@@ -3,7 +3,7 @@
     "name": "Memoir",
     "slug": "memoir",
     "scheme": "memoir",
-    "version": "0.9.2",
+    "version": "0.10.0",
     "orientation": "portrait",
     "icon": "./assets/memoir_logo.png",
     "userInterfaceStyle": "automatic",
@@ -20,7 +20,7 @@
     },
     "android": {
       "package": "com.memoir.app",
-      "versionCode": 7,
+      "versionCode": 8,
       "icon": "./assets/memoir_logo.png",
       "adaptiveIcon": {
         "backgroundColor": "#000000",

@@ -45,7 +45,7 @@ export default function SettingsScreen() {
   const { albums } = useAlbums(enabled, mediaVersion);
   const [foldersExpanded, setFoldersExpanded] = useState(false);
 
-  const version = Constants.expoConfig?.version ?? "0.9.2";
+  const version = Constants.expoConfig?.version ?? "0.10.0";
 
   const clearCache = useCallback(async () => {
     Haptics.selectionAsync();
