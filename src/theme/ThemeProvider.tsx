@@ -9,6 +9,7 @@ import {
   type ThemeColors,
   type ThemeMode,
 } from "./tokens";
+import { useSettings } from "../hooks/useSettings";
 
 type Theme = {
   mode: ThemeMode;
@@ -23,7 +24,13 @@ const ThemeContext = createContext<Theme | null>(null);
 
 export function ThemeProvider({ children }: { children: ReactNode }) {
   const scheme = useColorScheme();
-  const mode: ThemeMode = scheme === "dark" ? "dark" : "light";
+  const { settings } = useSettings();
+  const mode: ThemeMode =
+    settings.themePreference === "system"
+      ? scheme === "dark"
+        ? "dark"
+        : "light"
+      : settings.themePreference;
 
   const value = useMemo<Theme>(
     () => ({

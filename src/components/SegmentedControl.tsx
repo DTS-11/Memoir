@@ -7,6 +7,7 @@ import Animated, {
 } from "react-native-reanimated";
 import * as Haptics from "expo-haptics";
 import { useTheme } from "../theme/ThemeProvider";
+import { SPRING_SETTLE } from "../utils/motion";
 
 type Props<T extends string> = {
   options: { value: T; label: string }[];
@@ -15,7 +16,6 @@ type Props<T extends string> = {
 };
 
 const TRACK_PADDING = 2;
-const SPRING = { damping: 26, stiffness: 240, mass: 0.9 } as const;
 
 export function SegmentedControl<T extends string>({
   options,
@@ -30,7 +30,7 @@ export function SegmentedControl<T extends string>({
   const pos = useSharedValue(safeIndex);
 
   useEffect(() => {
-    pos.value = withSpring(safeIndex, SPRING);
+    pos.set(withSpring(safeIndex, SPRING_SETTLE));
   }, [safeIndex, pos]);
 
   const onLayout = useCallback((e: LayoutChangeEvent) => {
@@ -41,13 +41,14 @@ export function SegmentedControl<T extends string>({
   const slice = options.length > 0 ? innerWidth / options.length : 0;
 
   const indicator = useAnimatedStyle(() => ({
-    transform: [{ translateX: pos.value * slice }],
+    transform: [{ translateX: pos.get() * slice }],
     width: slice,
   }));
 
   return (
     <View
       onLayout={onLayout}
+      accessibilityRole="tablist"
       style={[
         styles.track,
         {
@@ -61,6 +62,8 @@ export function SegmentedControl<T extends string>({
       {options.map((o) => (
         <Pressable
           key={o.value}
+          accessibilityRole="tab"
+          accessibilityState={{ selected: o.value === value }}
           style={styles.option}
           onPress={() => {
             if (o.value !== value) {
@@ -88,7 +91,7 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     borderRadius: 10,
     padding: TRACK_PADDING,
-    height: 34,
+    minHeight: 34,
     position: "relative",
     alignSelf: "center",
   },
@@ -105,6 +108,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
     paddingHorizontal: 14,
+    paddingVertical: 5,
     zIndex: 1,
   },
   label: {

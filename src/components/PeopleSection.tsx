@@ -3,10 +3,11 @@ import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { LinearGradient } from "expo-linear-gradient";
 import Animated, {
+  FadeIn,
   FadeInDown,
   useAnimatedStyle,
+  useReducedMotion,
   useSharedValue,
-  withSpring,
   withTiming,
 } from "react-native-reanimated";
 import { useTheme } from "../theme/ThemeProvider";
@@ -15,10 +16,11 @@ import { GlassView } from "./GlassView";
 import { PersonCard } from "./PersonCard";
 import type { PersonWithCover } from "../hooks/usePeople";
 import type { ScanProgress } from "../services/FaceProcessingQueue";
+import { EASE_OUT } from "../utils/motion";
 
 const HERO_GRADIENT = ["#7C6CF0", "#4B7BEC"] as const;
-const PRESS_SPRING = { damping: 20, stiffness: 320, mass: 0.8 } as const;
-const RELEASE_SPRING = { damping: 16, stiffness: 220, mass: 0.8 } as const;
+const CARD_ENTER = FadeInDown.duration(240).easing(EASE_OUT);
+const CARD_ENTER_REDUCED = FadeIn.duration(160);
 
 type Props = {
   persons: PersonWithCover[];
@@ -38,6 +40,8 @@ export function PeopleSection({
   onPersonPress,
 }: Props) {
   const { colors, typography } = useTheme();
+  const reduced = useReducedMotion();
+  const enterAnim = reduced ? CARD_ENTER_REDUCED : CARD_ENTER;
   const isScanning = progress.status === "scanning" || progress.status === "clustering";
   const showFeedback = isScanning || progress.status === "up_to_date";
 
@@ -47,7 +51,7 @@ export function PeopleSection({
   // ── Error state ─────────────────────────────────────────────────────────────
   if (progress.status === "error") {
     return (
-      <Animated.View entering={FadeInDown.springify().damping(18)}>
+      <Animated.View entering={enterAnim}>
         <GlassView intensity={70} bordered style={styles.errorCard}>
           <View style={styles.errorRow}>
             <View style={[styles.errorIcon, { backgroundColor: semantic.deleteMuted }]}>
@@ -86,10 +90,7 @@ export function PeopleSection({
   // ── Empty / scan prompt ────────────────────────────────────────────────────
   if (persons.length === 0 && !loadingPeople && !isScanning) {
     return (
-      <Animated.View
-        entering={FadeInDown.springify().damping(18)}
-        style={styles.emptyWrap}
-      >
+      <Animated.View entering={enterAnim} style={styles.emptyWrap}>
         <GlassView intensity={70} bordered style={styles.heroCard}>
           <LinearGradient
             colors={[...HERO_GRADIENT]}
@@ -133,10 +134,7 @@ export function PeopleSection({
           style={styles.scroll}
         >
           {loadingPeople && persons.length === 0 ? (
-            <Animated.View
-              entering={FadeInDown.springify().damping(18)}
-              style={{ padding: 24 }}
-            >
+            <Animated.View entering={enterAnim} style={{ padding: 24 }}>
               <Ionicons name="sync" size={22} color={colors.textTertiary} />
             </Animated.View>
           ) : (
@@ -181,15 +179,15 @@ export function PeopleSection({
 function ScanButton({ onPress }: { onPress: () => void }) {
   const scale = useSharedValue(1);
   const animatedStyle = useAnimatedStyle(() => ({
-    transform: [{ scale: scale.value }],
+    transform: [{ scale: scale.get() }],
   }));
 
   const pressIn = useCallback(() => {
-    scale.value = withSpring(0.95, PRESS_SPRING);
+    scale.set(withTiming(0.96, { duration: 120, easing: EASE_OUT }));
   }, [scale]);
 
   const pressOut = useCallback(() => {
-    scale.value = withSpring(1, RELEASE_SPRING);
+    scale.set(withTiming(1, { duration: 140, easing: EASE_OUT }));
   }, [scale]);
 
   return (
@@ -224,14 +222,21 @@ function ScanProgressRow({
   onStopScan: () => void;
 }) {
   const { colors, typography } = useTheme();
-  const barWidth = useSharedValue(0);
+  const reduced = useReducedMotion();
+  const enterAnim = reduced ? CARD_ENTER_REDUCED : CARD_ENTER;
+  const barScale = useSharedValue(0);
 
   useEffect(() => {
-    barWidth.value = withTiming(scanPct, { duration: 320 });
-  }, [scanPct, barWidth]);
+    barScale.set(
+      withTiming(Math.max(0, Math.min(1, scanPct / 100)), {
+        duration: 280,
+        easing: EASE_OUT,
+      }),
+    );
+  }, [scanPct, barScale]);
 
   const barStyle = useAnimatedStyle(() => ({
-    width: `${barWidth.value}%`,
+    transform: [{ scaleX: barScale.get() }],
   }));
 
   const isScanning = progress.status === "scanning" || progress.status === "clustering";
@@ -334,8 +339,10 @@ const styles = StyleSheet.create({
     overflow: "hidden",
   },
   progressFill: {
+    width: "100%",
     height: "100%",
     borderRadius: 3,
+    transformOrigin: "left center",
   },
   errorCard: {
     marginHorizontal: 20,

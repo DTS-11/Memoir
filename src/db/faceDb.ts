@@ -221,15 +221,15 @@ export const FaceDb = {
         sourceId,
       ]);
       await d.runAsync(`DELETE FROM persons WHERE id = ?`, [sourceId]);
-      
+
       const facesCount = await d.getFirstAsync<{ count: number }>(
         `SELECT COUNT(*) as count FROM faces WHERE person_id = ?`,
-        [targetId]
+        [targetId],
       );
       if (facesCount) {
         await d.runAsync(
           `UPDATE persons SET face_count = ?, updated_at = ? WHERE id = ?`,
-          [facesCount.count, Date.now(), targetId]
+          [facesCount.count, Date.now(), targetId],
         );
       }
     });
@@ -242,17 +242,17 @@ export const FaceDb = {
       const placeholders = photoIds.map(() => "?").join(",");
       await d.runAsync(
         `UPDATE faces SET person_id = null WHERE person_id = ? AND photo_id IN (${placeholders})`,
-        [personId, ...photoIds]
+        [personId, ...photoIds],
       );
-      
+
       const facesCount = await d.getFirstAsync<{ count: number }>(
         `SELECT COUNT(*) as count FROM faces WHERE person_id = ?`,
-        [personId]
+        [personId],
       );
       if (facesCount) {
         await d.runAsync(
           `UPDATE persons SET face_count = ?, updated_at = ? WHERE id = ?`,
-          [facesCount.count, Date.now(), personId]
+          [facesCount.count, Date.now(), personId],
         );
       }
     });

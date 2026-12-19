@@ -8,12 +8,12 @@ import {
   View,
   useWindowDimensions,
 } from "react-native";
-
 import { Image } from "expo-image";
 import { Ionicons } from "@expo/vector-icons";
 import { LinearGradient } from "expo-linear-gradient";
 import { router, useFocusEffect } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import * as Haptics from "expo-haptics";
 import { useTheme } from "../../src/theme/ThemeProvider";
 import { addTabScrollToTopListener } from "../../src/hooks/useTabScrollToTop";
 import { useAlbums, type AlbumPreview } from "../../src/hooks/useAlbums";
@@ -23,96 +23,87 @@ import { categories } from "../../src/utils/categories";
 import { photoToParams } from "../../src/utils/photoParams";
 import { GlassView } from "../../src/components/GlassView";
 import { PeopleSection } from "../../src/components/PeopleSection";
+import { PressableScale } from "../../src/components/PressableScale";
 import { semantic } from "../../src/theme/tokens";
 import { useFaceProcessing } from "../../src/hooks/useFaceProcessing";
-import { usePeople } from "../../src/hooks/usePeople";
-import type { PersonWithCover } from "../../src/hooks/usePeople";
+import { usePeople, type PersonWithCover } from "../../src/hooks/usePeople";
+import { useSettings, type AlbumSort } from "../../src/hooks/useSettings";
+import {
+  buildMemories,
+  setViewerSession,
+  type Memory,
+} from "../../src/services/viewerSession";
 
-// ── memory helpers ────────────────────────────────────────────────────────────
-
-type Memory = { id: string; title: string; subtitle: string; photos: Photo[] };
-
-const MONTH_NAMES = [
-  "January",
-  "February",
-  "March",
-  "April",
-  "May",
-  "June",
-  "July",
-  "August",
-  "September",
-  "October",
-  "November",
-  "December",
-];
-
-function buildMemories(photos: Photo[]): Memory[] {
-  const byMonth = new Map<string, Photo[]>();
-  for (const p of photos) {
-    const d = new Date(p.creationTime);
-    const k = `${d.getFullYear()}-${d.getMonth()}`;
-    const arr = byMonth.get(k) ?? [];
-    arr.push(p);
-    byMonth.set(k, arr);
-  }
-  return Array.from(byMonth.entries())
-    .filter(([, arr]) => arr.length >= 4)
-    .slice(0, 6)
-    .map(([key, arr]) => {
-      const [year, month] = key.split("-").map(Number);
-      // Prefer a photo as the cover — videos render as black thumbnails in expo-image.
-      const cover = arr.find((p) => p.mediaType === "photo") ?? arr[0];
-      const ordered = [cover, ...arr.filter((p) => p !== cover)];
-      return {
-        id: key,
-        title: `${MONTH_NAMES[month]} ${year}`,
-        subtitle: `${arr.length} item${arr.length === 1 ? "" : "s"}`,
-        photos: ordered,
-      };
-    });
-}
-
-// ── main screen ───────────────────────────────────────────────────────────────
-
-// Height of the floating search bar (excluding safe-area top).
-// 38 input + 10 top pad + 10 bottom pad + 8 gap + 34 chips row = 100
 const SEARCH_BAR_H = 100;
+const SORT_CYCLE: AlbumSort[] = ["count", "name", "recent"];
+const SORT_LABEL: Record<AlbumSort, string> = {
+  count: "Most",
+  name: "A–Z",
+  recent: "Default",
+};
 
-type MediaFilter = "photo" | "video" | "audio";
+type MediaFilter = "photo" | "video" | "audio" | "fav";
 type DateFilter = "7d" | "30d" | "year";
 
 export default function BrowseScreen() {
-  const { colors, typography, isDark } = useTheme();
+  const { colors, typography } = useTheme();
   const insets = useSafeAreaInsets();
   const {
     permission,
     photos,
+    favoriteIds,
     favoritePhotos,
     archivedPhotos,
     deletedItems,
+    mediaVersion,
     loadAllPhotos,
   } = usePhotos();
   const enabled = permission === "granted" || permission === "limited";
-  const { albums } = useAlbums(enabled);
+  const { albums } = useAlbums(enabled, mediaVersion);
+  const { settings, updateSettings } = useSettings();
   const { width } = useWindowDimensions();
+
+  const sortedAlbums = useMemo(() => {
+    const pinnedSet = new Set(settings.pinnedAlbumIds);
+    const list = [...albums];
+    list.sort((a, b) => {
+      const ap = pinnedSet.has(a.id) ? 1 : 0;
+      const bp = pinnedSet.has(b.id) ? 1 : 0;
+      if (ap !== bp) return bp - ap;
+      if (settings.albumSort === "name") return a.title.localeCompare(b.title);
+      if (settings.albumSort === "count") return b.count - a.count;
+      return 0;
+    });
+    return list;
+  }, [albums, settings.pinnedAlbumIds, settings.albumSort]);
+
+  const cycleAlbumSort = useCallback(() => {
+    Haptics.selectionAsync();
+    const idx = SORT_CYCLE.indexOf(settings.albumSort);
+    updateSettings({ albumSort: SORT_CYCLE[(idx + 1) % SORT_CYCLE.length] });
+  }, [settings.albumSort, updateSettings]);
+
   const [query, setQuery] = useState("");
-  const [albumsExpanded, setAlbumsExpanded] = useState(false);
+  const [albumsExpanded, setAlbumsExpanded] = useState(true);
   const [activeMedia, setActiveMedia] = useState<Set<MediaFilter>>(new Set());
   const [activeDates, setActiveDates] = useState<Set<DateFilter>>(new Set());
 
   const toggleMedia = useCallback((f: MediaFilter) => {
+    Haptics.selectionAsync();
     setActiveMedia((prev) => {
       const next = new Set(prev);
-      next.has(f) ? next.delete(f) : next.add(f);
+      if (next.has(f)) next.delete(f);
+      else next.add(f);
       return next;
     });
   }, []);
 
   const toggleDate = useCallback((f: DateFilter) => {
+    Haptics.selectionAsync();
     setActiveDates((prev) => {
       const next = new Set(prev);
-      next.has(f) ? next.delete(f) : next.add(f);
+      if (next.has(f)) next.delete(f);
+      else next.add(f);
       return next;
     });
   }, []);
@@ -124,26 +115,21 @@ export default function BrowseScreen() {
   }, []);
 
   const hasActiveFilters =
-    query.length > 0 || activeMedia.size > 0 || activeDates.size > 0;
+    query.trim().length > 0 || activeMedia.size > 0 || activeDates.size > 0;
 
-  const toggleAlbums = useCallback(() => {
-    setAlbumsExpanded((v) => !v);
-  }, []);
   const scrollRef = useRef<ScrollView>(null);
 
-  const cardW = (width - 16 * 2 - 8 * 2) / 3;
+  const cardW = (width - 16 * 2 - 10 * 2) / 3;
   const tileSize = (width - 32 - 8) / 3;
-  const memCardW = Math.min(width - 64, 320);
+  const memCardW = Math.min(width - 72, 300);
 
-  const memories = useMemo(() => buildMemories(photos), [photos]);
-  const mediaCounts = useMediaCounts(enabled);
+  const memories = useMemo(() => buildMemories(photos, 6), [photos]);
+  const mediaCounts = useMediaCounts(enabled, mediaVersion);
 
-  // ── People / face grouping ─────────────────────────────────────────────────
   const { progress, startScan, stopScan } = useFaceProcessing();
   const [peopleRefresh, setPeopleRefresh] = useState(0);
   const { persons, loading: loadingPeople } = usePeople(photos, peopleRefresh);
 
-  // Bump the refresh key when a scan finishes so usePeople reloads
   const prevStatusRef = React.useRef(progress.status);
   useEffect(() => {
     if (
@@ -155,7 +141,6 @@ export default function BrowseScreen() {
     prevStatusRef.current = progress.status;
   }, [progress.status]);
 
-  // Refresh people when the tab regains focus (e.g. after renaming a person).
   const firstFocusRef = React.useRef(true);
   useFocusEffect(
     React.useCallback(() => {
@@ -177,21 +162,24 @@ export default function BrowseScreen() {
 
   const handleStartScan = useCallback(() => {
     if (!enabled) return;
-    // Pull the freshest full library before scanning so new photos are always
-    // picked up, even if the on-screen list hasn't refreshed yet.
     loadAllPhotos()
       .then((fresh) => startScan(fresh))
       .catch(() => startScan(photos));
   }, [enabled, loadAllPhotos, startScan, photos]);
 
-  const categoryCounts = useMemo(
+  const visibleCategories = useMemo(
     () =>
-      categories.map((c) => ({
-        ...c,
-        count: mediaCounts[c.key] ?? 0,
-      })),
+      categories
+        .map((c) => ({ ...c, count: mediaCounts[c.key] ?? 0 }))
+        .filter((c) => c.count > 0),
     [mediaCounts],
   );
+
+  const matchingAlbums = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return [];
+    return albums.filter((a) => a.title.toLowerCase().includes(q));
+  }, [albums, query]);
 
   const filtered = useMemo(() => {
     if (!hasActiveFilters) return [] as Photo[];
@@ -213,17 +201,21 @@ export default function BrowseScreen() {
             String(d.getFullYear()).includes(q);
           if (!textMatch) return false;
         }
-        if (activeMedia.size > 0 && !activeMedia.has(p.mediaType as MediaFilter))
-          return false;
+        if (activeMedia.size > 0) {
+          const matchFav = activeMedia.has("fav") && favoriteIds.has(p.id);
+          const matchType = activeMedia.has(p.mediaType as MediaFilter);
+          if (!matchFav && !matchType) return false;
+        }
         if (
           activeDates.size > 0 &&
           !Array.from(activeDates).some((f) => p.creationTime >= dateCutoff[f])
-        )
+        ) {
           return false;
+        }
         return true;
       })
       .slice(0, 300);
-  }, [photos, query, activeMedia, activeDates, hasActiveFilters]);
+  }, [photos, query, activeMedia, activeDates, favoriteIds, hasActiveFilters]);
 
   useEffect(() => {
     return addTabScrollToTopListener("albums", () => {
@@ -232,23 +224,14 @@ export default function BrowseScreen() {
   }, []);
 
   const openAlbum = useCallback((a: AlbumPreview) => {
-    router.push({
-      pathname: "/album/[id]",
-      params: { id: a.id, title: a.title },
-    });
+    router.push({ pathname: "/album/[id]", params: { id: a.id, title: a.title } });
   }, []);
 
-  const openFavorites = useCallback(() => router.push("/favorites"), []);
-  const openArchive = useCallback(() => router.push("/archive"), []);
-  const openRecentlyDeleted = useCallback(() => router.push("/recently-deleted"), []);
-  const openHidden = useCallback(() => router.push("/hidden"), []);
-
-  // top padding = safe area + search bar height + small gap
-  const scrollTopPad = insets.top + SEARCH_BAR_H + 8;
+  const scrollTopPad = insets.top + SEARCH_BAR_H + 10;
   const browseContentStyle = useMemo(
     () => ({
       paddingTop: scrollTopPad,
-      paddingBottom: insets.bottom + 100,
+      paddingBottom: insets.bottom + 108,
       paddingHorizontal: 16,
     }),
     [scrollTopPad, insets.bottom],
@@ -269,8 +252,28 @@ export default function BrowseScreen() {
         showsVerticalScrollIndicator={false}
       >
         {hasActiveFilters ? (
-          /* ── search results ─────────────────────────────────────────────── */
           <>
+            {matchingAlbums.length > 0 && (
+              <View style={{ marginBottom: 18 }}>
+                <Text
+                  style={[
+                    typography.subhead,
+                    { color: colors.textSecondary, marginBottom: 10 },
+                  ]}
+                >
+                  Albums ({matchingAlbums.length})
+                </Text>
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={{ gap: 10 }}
+                >
+                  {matchingAlbums.map((a) => (
+                    <AlbumCard key={a.id} album={a} width={cardW} onPress={openAlbum} />
+                  ))}
+                </ScrollView>
+              </View>
+            )}
             <Text
               style={[
                 typography.subhead,
@@ -283,12 +286,17 @@ export default function BrowseScreen() {
               {filtered.map((p) => (
                 <Pressable
                   key={p.id}
-                  onPress={() =>
+                  onPress={() => {
+                    setViewerSession({
+                      photos: filtered,
+                      title: "Search Results",
+                      mode: "collection",
+                    });
                     router.push({
                       pathname: "/photo/[id]",
                       params: { ...photoToParams(p) },
-                    })
-                  }
+                    });
+                  }}
                   style={tileStyle}
                 >
                   <View
@@ -301,6 +309,7 @@ export default function BrowseScreen() {
                       source={{ uri: p.uri }}
                       style={StyleSheet.absoluteFill}
                       contentFit="cover"
+                      cachePolicy="memory-disk"
                     />
                   </View>
                 </Pressable>
@@ -308,21 +317,17 @@ export default function BrowseScreen() {
             </View>
           </>
         ) : (
-          /* ── browse sections ────────────────────────────────────────────── */
           <>
-            {/* People */}
             {enabled && (
               <>
                 <SectionTitle
                   title="People"
                   accessory={
-                    <View style={styles.albumsBadge}>
-                      <Ionicons
-                        name="chevron-forward"
-                        size={16}
-                        color={colors.textTertiary}
-                      />
-                    </View>
+                    <Ionicons
+                      name="chevron-forward"
+                      size={16}
+                      color={colors.textTertiary}
+                    />
                   }
                   onPress={openAllPeople}
                 />
@@ -337,7 +342,6 @@ export default function BrowseScreen() {
               </>
             )}
 
-            {/* Memories */}
             {memories.length > 0 && (
               <>
                 <SectionTitle title="Memories" />
@@ -357,41 +361,67 @@ export default function BrowseScreen() {
               </>
             )}
 
-            {/* My Albums */}
-            {albums.length > 0 && (
+            {sortedAlbums.length > 0 && (
               <>
                 <SectionTitle
                   title="My Albums"
                   accessory={
                     <View style={styles.albumsBadge}>
-                      <Text style={styles.albumsCount}>{albums.length}</Text>
+                      <Pressable
+                        onPress={cycleAlbumSort}
+                        hitSlop={8}
+                        style={[styles.sortChip, { backgroundColor: colors.accentMuted }]}
+                      >
+                        <Text
+                          style={[styles.sortChipText, { color: colors.textSecondary }]}
+                        >
+                          {SORT_LABEL[settings.albumSort]}
+                        </Text>
+                      </Pressable>
+                      <Text style={[styles.albumsCount, { color: colors.textSecondary }]}>
+                        {sortedAlbums.length}
+                      </Text>
                       <Ionicons
                         name={albumsExpanded ? "chevron-up" : "chevron-down"}
-                        size={14}
-                        color="rgba(128,128,128,0.8)"
+                        size={15}
+                        color={colors.textTertiary}
                       />
                     </View>
                   }
-                  onPress={toggleAlbums}
+                  onPress={() => setAlbumsExpanded((v) => !v)}
                 />
                 {albumsExpanded && (
                   <View style={styles.albumGrid}>
-                    {albums.map((a) => (
-                      <AlbumCard key={a.id} album={a} width={cardW} onPress={openAlbum} />
+                    {sortedAlbums.map((a) => (
+                      <AlbumCard
+                        key={a.id}
+                        album={a}
+                        width={cardW}
+                        pinned={settings.pinnedAlbumIds.includes(a.id)}
+                        excluded={settings.excludedAlbumIds.includes(a.id)}
+                        onPress={openAlbum}
+                      />
                     ))}
                   </View>
                 )}
               </>
             )}
 
-            {/* Utilities */}
             <SectionTitle title="Utilities" />
             <View style={[styles.list, { backgroundColor: colors.surfaceElevated }]}>
+              <UtilityRow
+                icon="sparkles"
+                iconColor={colors.accent}
+                iconBg={colors.accentMuted}
+                label="Clean Up Storage"
+                divider
+                onPress={() => router.push("/cleanup")}
+              />
               <UtilityRow
                 icon="map"
                 iconColor={colors.accent}
                 iconBg={colors.accentMuted}
-                label="Map View"
+                label="Places Map"
                 divider
                 onPress={() => router.push("/map")}
               />
@@ -403,7 +433,7 @@ export default function BrowseScreen() {
                 count={favoritePhotos.length}
                 coverUri={favoritePhotos[0]?.uri}
                 divider
-                onPress={openFavorites}
+                onPress={() => router.push("/favorites")}
               />
               <UtilityRow
                 icon="archive"
@@ -413,7 +443,7 @@ export default function BrowseScreen() {
                 count={archivedPhotos.length}
                 coverUri={archivedPhotos[0]?.uri}
                 divider
-                onPress={openArchive}
+                onPress={() => router.push("/archive")}
               />
               <UtilityRow
                 icon="trash"
@@ -422,32 +452,36 @@ export default function BrowseScreen() {
                 label="Recently Deleted"
                 count={deletedItems.length}
                 divider
-                onPress={openRecentlyDeleted}
+                onPress={() => router.push("/recently-deleted")}
               />
               <UtilityRow
                 icon="eye-off"
                 iconColor={colors.accent}
                 iconBg={colors.accentMuted}
                 label="Hidden"
-                onPress={openHidden}
+                divider
+                onPress={() => router.push("/hidden")}
+              />
+              <UtilityRow
+                icon="settings-outline"
+                iconColor={colors.accent}
+                iconBg={colors.accentMuted}
+                label="Settings"
+                onPress={() => router.push("/settings")}
               />
             </View>
 
-            {/* Categories */}
-            {categoryCounts.some((c) => c.count > 0) && (
+            {visibleCategories.length > 0 && (
               <>
                 <SectionTitle title="Categories" />
                 <View style={[styles.list, { backgroundColor: colors.surfaceElevated }]}>
-                  {categoryCounts.map((c, i) => {
-                    if (c.count === 0) return null;
-                    return (
-                      <CategoryRow
-                        key={c.key}
-                        cat={c}
-                        divider={i < categoryCounts.length - 1}
-                      />
-                    );
-                  })}
+                  {visibleCategories.map((c, i) => (
+                    <CategoryRow
+                      key={c.key}
+                      cat={c}
+                      divider={i < visibleCategories.length - 1}
+                    />
+                  ))}
                 </View>
               </>
             )}
@@ -455,41 +489,57 @@ export default function BrowseScreen() {
         )}
       </ScrollView>
 
-      {/* ── floating search bar ──────────────────────────────────────────────── */}
       <GlassView
-        intensity={80}
+        intensity={82}
         style={[
           styles.searchHeader,
-          {
-            paddingTop: insets.top + 10,
-            borderBottomColor: colors.glassBorder,
-          },
+          { paddingTop: insets.top + 10, borderBottomColor: colors.glassBorder },
         ]}
       >
-        <View
-          style={[
-            styles.searchBar,
-            {
-              backgroundColor: isDark
-                ? "rgba(118,118,128,0.24)"
-                : "rgba(118,118,128,0.12)",
-            },
-          ]}
-        >
-          <Ionicons name="search" size={17} color={colors.textSecondary} />
-          <TextInput
-            value={query}
-            onChangeText={setQuery}
-            placeholder="Search photos, albums, dates…"
-            placeholderTextColor={colors.textTertiary}
-            style={[styles.searchInput, { color: colors.text }]}
-            returnKeyType="search"
-          />
-          {hasActiveFilters && (
-            <Pressable onPress={clearFilters} hitSlop={10}>
-              <Ionicons name="close-circle" size={17} color={colors.textTertiary} />
-            </Pressable>
-          )}
+        <View style={styles.searchRow}>
+          <View
+            style={[
+              styles.searchBar,
+              {
+                flex: 1,
+                backgroundColor: colors.inputFill,
+              },
+            ]}
+          >
+            <Ionicons name="search" size={17} color={colors.textSecondary} />
+            <TextInput
+              value={query}
+              onChangeText={setQuery}
+              placeholder="Search photos, albums, months…"
+              placeholderTextColor={colors.textTertiary}
+              style={[styles.searchInput, { color: colors.text }]}
+              returnKeyType="search"
+            />
+            {hasActiveFilters && (
+              <Pressable
+                onPress={clearFilters}
+                accessibilityRole="button"
+                accessibilityLabel="Clear search and filters"
+                hitSlop={10}
+              >
+                <Ionicons name="close-circle" size={17} color={colors.textTertiary} />
+              </Pressable>
+            )}
+          </View>
+          <Pressable
+            onPress={() => router.push("/settings")}
+            accessibilityRole="button"
+            accessibilityLabel="Open settings"
+            hitSlop={8}
+            style={[
+              styles.settingsBtn,
+              {
+                backgroundColor: colors.inputFill,
+              },
+            ]}
+          >
+            <Ionicons name="settings-outline" size={19} color={colors.text} />
+          </Pressable>
         </View>
         <ScrollView
           horizontal
@@ -497,9 +547,15 @@ export default function BrowseScreen() {
           style={styles.chipScrollView}
           contentContainerStyle={styles.chipScrollContent}
         >
-          {(["photo", "video", "audio"] as MediaFilter[]).map((f) => {
+          {(
+            [
+              ["photo", "Photos"],
+              ["video", "Videos"],
+              ["fav", "Favorites"],
+              ["audio", "Audio"],
+            ] as [MediaFilter, string][]
+          ).map(([f, label]) => {
             const active = activeMedia.has(f);
-            const label = f === "photo" ? "Photos" : f === "video" ? "Videos" : "Audio";
             return (
               <Pressable
                 key={f}
@@ -507,20 +563,14 @@ export default function BrowseScreen() {
                 style={[
                   styles.chip,
                   {
-                    backgroundColor: active
-                      ? colors.accent
-                      : isDark
-                        ? "rgba(118,118,128,0.24)"
-                        : "rgba(118,118,128,0.12)",
+                    backgroundColor: active ? colors.accent : colors.inputFill,
                   },
                 ]}
               >
                 <Text
                   style={[
                     styles.chipText,
-                    {
-                      color: active ? (isDark ? "#000" : "#FFF") : colors.text,
-                    },
+                    { color: active ? colors.background : colors.text },
                   ]}
                 >
                   {label}
@@ -544,20 +594,14 @@ export default function BrowseScreen() {
                 style={[
                   styles.chip,
                   {
-                    backgroundColor: active
-                      ? colors.accent
-                      : isDark
-                        ? "rgba(118,118,128,0.24)"
-                        : "rgba(118,118,128,0.12)",
+                    backgroundColor: active ? colors.accent : colors.inputFill,
                   },
                 ]}
               >
                 <Text
                   style={[
                     styles.chipText,
-                    {
-                      color: active ? (isDark ? "#000" : "#FFF") : colors.text,
-                    },
+                    { color: active ? colors.background : colors.text },
                   ]}
                 >
                   {label}
@@ -570,8 +614,6 @@ export default function BrowseScreen() {
     </View>
   );
 }
-
-// ── sub-components ────────────────────────────────────────────────────────────
 
 function SectionTitle({
   title,
@@ -604,53 +646,64 @@ const MemoryCard = memo(function MemoryCard({
 }) {
   const cover = memory.photos[0];
   const onPress = useCallback(() => {
-    if (cover)
-      router.push({ pathname: "/photo/[id]", params: { ...photoToParams(cover) } });
-  }, [cover]);
+    router.push({ pathname: "/memory/[id]", params: { id: memory.id } });
+  }, [memory.id]);
   return (
-    <Pressable
+    <PressableScale
       onPress={onPress}
-      style={[styles.memCard, { width, height: width * 0.72 }]}
+      scaleTo={0.97}
+      contentStyle={[styles.memCard, { width, height: width * 0.7 }]}
     >
       {cover && (
         <Image
           source={{ uri: cover.uri }}
           style={StyleSheet.absoluteFill}
           contentFit="cover"
+          cachePolicy="memory-disk"
         />
       )}
       <LinearGradient
-        colors={["transparent", "rgba(0,0,0,0.65)"]}
-        style={[StyleSheet.absoluteFill, { top: "50%" }]}
+        colors={["transparent", "rgba(0,0,0,0.68)"]}
+        style={[StyleSheet.absoluteFill, { top: "48%" }]}
       />
       <View style={styles.memText}>
         <Text style={styles.memTitle}>{memory.title}</Text>
         <Text style={styles.memSubtitle}>{memory.subtitle}</Text>
       </View>
-    </Pressable>
+    </PressableScale>
   );
 });
 
 const AlbumCard = memo(function AlbumCard({
   album,
   width,
+  pinned = false,
+  excluded = false,
   onPress,
 }: {
   album: AlbumPreview;
   width: number;
+  pinned?: boolean;
+  excluded?: boolean;
   onPress: (a: AlbumPreview) => void;
 }) {
   const { colors, typography } = useTheme();
   const handlePress = useCallback(() => onPress(album), [onPress, album]);
   return (
-    <Pressable
+    <PressableScale
       onPress={handlePress}
-      style={({ pressed }) => [{ width, marginBottom: 14, opacity: pressed ? 0.85 : 1 }]}
+      scaleTo={0.96}
+      style={{ width, marginBottom: 14 }}
     >
       <View
         style={[
           styles.albumCover,
-          { width, height: width, backgroundColor: colors.thumbPlaceholder },
+          {
+            width,
+            height: width,
+            backgroundColor: colors.thumbPlaceholder,
+            borderColor: colors.imageOutline,
+          },
         ]}
       >
         {album.coverUri ? (
@@ -658,23 +711,38 @@ const AlbumCard = memo(function AlbumCard({
             source={{ uri: album.coverUri }}
             style={StyleSheet.absoluteFill}
             contentFit="cover"
+            cachePolicy="memory-disk"
           />
         ) : (
           <View style={[styles.albumCoverFallback, { backgroundColor: colors.surface }]}>
             <Ionicons name="images" size={28} color={colors.textTertiary} />
           </View>
         )}
+        {(pinned || excluded) && (
+          <View style={styles.albumBadges}>
+            {pinned && (
+              <View style={styles.albumMiniBadge}>
+                <Ionicons name="star" size={10} color="#FFD60A" />
+              </View>
+            )}
+            {excluded && (
+              <View style={styles.albumMiniBadge}>
+                <Ionicons name="eye-off" size={10} color="#FFF" />
+              </View>
+            )}
+          </View>
+        )}
       </View>
       <Text
         numberOfLines={1}
-        style={[typography.subhead, { color: colors.text, marginTop: 8 }]}
+        style={[typography.subhead, { color: colors.text, marginTop: 7 }]}
       >
         {album.title}
       </Text>
       <Text style={[typography.footnote, { color: colors.textSecondary }]}>
         {album.count.toLocaleString()}
       </Text>
-    </Pressable>
+    </PressableScale>
   );
 });
 
@@ -710,12 +778,13 @@ const UtilityRow = memo(function UtilityRow({
         pressed && { backgroundColor: colors.surface },
       ]}
     >
-      <View style={[styles.rowThumb, { backgroundColor: iconBg, overflow: "hidden" }]}>
+      <View style={[styles.rowThumb, { backgroundColor: iconBg }]}>
         {coverUri ? (
           <Image
             source={{ uri: coverUri }}
             style={StyleSheet.absoluteFill}
             contentFit="cover"
+            cachePolicy="memory-disk"
           />
         ) : (
           <View style={styles.rowThumbCenter}>
@@ -725,7 +794,11 @@ const UtilityRow = memo(function UtilityRow({
       </View>
       <Text style={[typography.body, { color: colors.text, flex: 1 }]}>{label}</Text>
       {count !== undefined && count > 0 && (
-        <Text style={[typography.subhead, { color: colors.textSecondary }]}>{count}</Text>
+        <Text
+          style={[typography.subhead, { color: colors.textSecondary, marginRight: 4 }]}
+        >
+          {count.toLocaleString()}
+        </Text>
       )}
       <Ionicons name="chevron-forward" size={17} color={colors.textTertiary} />
     </Pressable>
@@ -767,7 +840,7 @@ const CategoryRow = memo(function CategoryRow({
         <Ionicons name={cat.icon} size={17} color={colors.accent} />
       </View>
       <Text style={[typography.body, { color: colors.text, flex: 1 }]}>{cat.label}</Text>
-      <Text style={[typography.subhead, { color: colors.textSecondary, marginRight: 6 }]}>
+      <Text style={[typography.subhead, { color: colors.textSecondary, marginRight: 4 }]}>
         {cat.count.toLocaleString()}
       </Text>
       <Ionicons name="chevron-forward" size={17} color={colors.textTertiary} />
@@ -775,12 +848,8 @@ const CategoryRow = memo(function CategoryRow({
   );
 });
 
-// ── styles ────────────────────────────────────────────────────────────────────
-
 const styles = StyleSheet.create({
   fill: { flex: 1 },
-
-  // floating search bar
   searchHeader: {
     position: "absolute",
     top: 0,
@@ -790,57 +859,55 @@ const styles = StyleSheet.create({
     paddingBottom: 10,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
+  searchRow: { flexDirection: "row", alignItems: "center", gap: 8 },
+  settingsBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: 12,
+    alignItems: "center",
+    justifyContent: "center",
+  },
   searchBar: {
     flexDirection: "row",
     alignItems: "center",
     paddingHorizontal: 12,
     height: 38,
-    borderRadius: 11,
+    borderRadius: 12,
     gap: 8,
   },
-  searchInput: {
-    flex: 1,
-    fontSize: 15,
-  },
-
-  // section header
+  searchInput: { flex: 1, fontSize: 15 },
   sectionHeader: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
   },
-  albumsBadge: {
+  albumsBadge: { flexDirection: "row", alignItems: "center", gap: 6 },
+  sortChip: { paddingHorizontal: 9, paddingVertical: 3, borderRadius: 10 },
+  sortChipText: { fontSize: 11.5, fontWeight: "700" },
+  albumBadges: {
+    position: "absolute",
+    top: 6,
+    right: 6,
     flexDirection: "row",
-    alignItems: "center",
     gap: 4,
   },
-  albumsCount: {
-    fontSize: 14,
-    fontWeight: "500",
-    color: "rgba(128,128,128,0.8)",
-  },
-
-  // albums grid
-  albumGrid: {
-    flexDirection: "row",
-    flexWrap: "wrap",
-    justifyContent: "space-between",
-  },
-  albumCover: {
-    borderRadius: 14,
-    overflow: "hidden",
-  },
-  albumCoverFallback: {
-    flex: 1,
+  albumMiniBadge: {
+    width: 20,
+    height: 20,
+    borderRadius: 10,
+    backgroundColor: "rgba(0,0,0,0.58)",
     alignItems: "center",
     justifyContent: "center",
   },
-
-  // shared list / row
-  list: {
-    borderRadius: 14,
-    overflow: "hidden",
+  albumsCount: { fontSize: 14, fontWeight: "600" },
+  albumGrid: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 10,
   },
+  albumCover: { borderRadius: 14, overflow: "hidden", borderWidth: 1 },
+  albumCoverFallback: { flex: 1, alignItems: "center", justifyContent: "center" },
+  list: { borderRadius: 16, borderCurve: "continuous", overflow: "hidden" },
   row: {
     flexDirection: "row",
     alignItems: "center",
@@ -848,19 +915,8 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
     gap: 12,
   },
-  rowThumb: {
-    width: 44,
-    height: 44,
-    borderRadius: 8,
-    overflow: "hidden",
-  },
-  rowThumbCenter: {
-    flex: 1,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-
-  // categories
+  rowThumb: { width: 42, height: 42, borderRadius: 9, overflow: "hidden" },
+  rowThumbCenter: { flex: 1, alignItems: "center", justifyContent: "center" },
   catIcon: {
     width: 32,
     height: 32,
@@ -868,64 +924,34 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-
-  // memory cards
   memCard: {
-    borderRadius: 18,
+    borderRadius: 20,
+    borderCurve: "continuous",
     overflow: "hidden",
     backgroundColor: "#222",
     justifyContent: "flex-end",
   },
-  memText: {
-    padding: 16,
-  },
-  memTitle: {
-    color: "#FFF",
-    fontSize: 20,
-    fontWeight: "700",
-    letterSpacing: -0.3,
-  },
+  memText: { padding: 16 },
+  memTitle: { color: "#FFF", fontSize: 20, fontWeight: "700", letterSpacing: -0.3 },
   memSubtitle: {
-    color: "rgba(255,255,255,0.8)",
+    color: "rgba(255,255,255,0.82)",
     fontSize: 13,
     fontWeight: "500",
     marginTop: 2,
   },
-
-  // memory scroll
   memScrollView: { marginHorizontal: -16, paddingHorizontal: 16 },
-  memScrollContent: { gap: 12, paddingRight: 4, marginBottom: 4 },
-
-  // chip scroll
+  memScrollContent: { gap: 12, paddingRight: 16, marginBottom: 4 },
   chipScrollView: { marginTop: 8 },
   chipScrollContent: { gap: 6, paddingHorizontal: 2 },
-
-  // filter chips
   chip: {
-    height: 30,
+    minHeight: 30,
     borderRadius: 15,
     paddingHorizontal: 12,
-    justifyContent: "center" as const,
+    paddingVertical: 5,
+    justifyContent: "center",
   },
-  chipText: {
-    fontSize: 13,
-    fontWeight: "500" as const,
-  },
-  chipDivider: {
-    width: 1,
-    height: 20,
-    alignSelf: "center" as const,
-    marginHorizontal: 4,
-  },
-
-  // search results
-  resultsGrid: {
-    flexDirection: "row",
-    flexWrap: "wrap",
-  },
-  resultTile: {
-    flex: 1,
-    borderRadius: 6,
-    overflow: "hidden",
-  },
+  chipText: { fontSize: 13, fontWeight: "600" },
+  chipDivider: { width: 1, height: 20, alignSelf: "center", marginHorizontal: 4 },
+  resultsGrid: { flexDirection: "row", flexWrap: "wrap" },
+  resultTile: { flex: 1, borderRadius: 6, overflow: "hidden" },
 });

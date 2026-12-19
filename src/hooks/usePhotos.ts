@@ -12,6 +12,7 @@ import {
   type ReactNode,
 } from "react";
 import { AppState, Platform } from "react-native";
+import { useSettings } from "./useSettings";
 
 export type Photo = {
   id: string;
@@ -19,13 +20,22 @@ export type Photo = {
   width: number;
   height: number;
   creationTime: number;
+  modificationTime?: number;
   duration: number;
   mediaType: MediaLibrary.MediaTypeValue;
   filename: string;
+  albumId?: string;
   location?: { latitude: number; longitude: number } | null;
 };
 
 const PAGE_SIZE = 200;
+const SYNC_DEBOUNCE_MS = 250;
+const RESUME_RECHECK_MS = 1200;
+const FOREGROUND_POLL_MS = 4000;
+const SORT_KEY =
+  Platform.OS === "android"
+    ? MediaLibrary.SortBy.modificationTime
+    : MediaLibrary.SortBy.creationTime;
 const RECENTLY_DELETED_KEY = "memoir.recentlyDeleted.v1";
 const FAVORITES_KEY = "memoir.favorites.v1";
 const ARCHIVE_KEY = "memoir.archived.v1";
@@ -48,17 +58,43 @@ function isExcludedMediaUri(uri: string): boolean {
 function mapAssets(assets: MediaLibrary.Asset[]): Photo[] {
   return assets
     .filter((a) => !isExcludedMediaUri(a.uri))
-    .map((a) => ({
-      id: a.id,
-      uri: a.uri,
-      width: a.width,
-      height: a.height,
-      creationTime: a.creationTime,
-      duration: a.duration,
-      mediaType: a.mediaType,
-      filename: a.filename,
-      location: (a as any).location ?? null,
-    }));
+    .map((a) => {
+      const modMs = a.modificationTime > 0 ? a.modificationTime : 0;
+      const creationMs = a.creationTime > 0 ? a.creationTime : modMs || Date.now();
+      return {
+        id: a.id,
+        uri: a.uri,
+        width: a.width,
+        height: a.height,
+        creationTime: creationMs,
+        modificationTime: modMs,
+        duration: a.duration,
+        mediaType: a.mediaType,
+        filename: a.filename,
+        albumId: a.albumId,
+        location: (a as unknown as { location?: Photo["location"] }).location ?? null,
+      };
+    });
+}
+
+function dedupeAndSort(list: Photo[]): Photo[] {
+  const byId = new Map<string, Photo>();
+  for (const p of list) {
+    if (!byId.has(p.id)) byId.set(p.id, p);
+  }
+  return Array.from(byId.values()).sort((a, b) => b.creationTime - a.creationTime);
+}
+
+function listChanged(prev: Photo[], next: Photo[]): boolean {
+  if (prev.length !== next.length) return true;
+  for (let i = 0; i < prev.length; i++) {
+    const a = prev[i];
+    const b = next[i];
+    if (a.id !== b.id || a.modificationTime !== b.modificationTime || a.uri !== b.uri) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export type RecentlyDeletedPhoto = Photo & { deletedAt: number };
@@ -74,6 +110,7 @@ function mapPermission(res: MediaLibrary.PermissionResponse | null): PermissionS
 }
 
 function usePhotosController() {
+  const { settings } = useSettings();
   const [permission, setPermission] = useState<PermissionState>("undetermined");
   const [rawPhotos, setRawPhotos] = useState<Photo[]>([]);
   const [deletedItems, setDeletedItems] = useState<RecentlyDeletedPhoto[]>([]);
@@ -83,9 +120,16 @@ function usePhotosController() {
   const [loading, setLoading] = useState(false);
   const [hasMore, setHasMore] = useState(true);
   const [totalCount, setTotalCount] = useState(0);
+  const [mediaVersion, setMediaVersion] = useState(0);
   const endCursorRef = useRef<string | undefined>(undefined);
   const loadingRef = useRef(false);
   const loadGenRef = useRef(0);
+  const rawPhotosRef = useRef<Photo[]>([]);
+  rawPhotosRef.current = rawPhotos;
+  const headSigRef = useRef<string>("");
+  const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const resumeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isAuthorized = permission === "granted" || permission === "limited";
 
   const persistDeletedItems = useCallback((items: RecentlyDeletedPhoto[]) => {
     setDeletedItems(items);
@@ -109,7 +153,7 @@ function usePhotosController() {
   const loadPage = useCallback(
     async (after: string | undefined, replace: boolean) => {
       if (!replace && loadingRef.current) return;
-      if (permission !== "granted" && permission !== "limited") return;
+      if (!isAuthorized) return;
       const gen = ++loadGenRef.current;
       loadingRef.current = true;
       setLoading(true);
@@ -118,24 +162,20 @@ function usePhotosController() {
           mediaType: ["photo", "video"],
           first: PAGE_SIZE,
           after,
-          sortBy: [[MediaLibrary.SortBy.creationTime, false]],
+          sortBy: [[SORT_KEY, false]],
         });
-        if (gen !== loadGenRef.current) return; // superseded by a newer refresh
-        const mapped: Photo[] = mapAssets(result.assets);
-        setRawPhotos((prev) => {
-          // Pagination can hand back duplicate assets when the library changes
-          // between page fetches. Duplicates break the grid's keyExtractor and
-          // make taps open the wrong photo, so dedupe by id, keeping first.
-          const merged = replace ? mapped : [...prev, ...mapped];
-          const seen = new Set<string>();
-          const deduped: Photo[] = [];
-          for (const p of merged) {
-            if (seen.has(p.id)) continue;
-            seen.add(p.id);
-            deduped.push(p);
-          }
-          return deduped;
-        });
+        if (gen !== loadGenRef.current) return;
+        const mapped = mapAssets(result.assets);
+        if (replace) {
+          const top = result.assets[0];
+          headSigRef.current = `${result.totalCount}:${top?.id ?? ""}:${top?.modificationTime ?? 0}`;
+          const next = dedupeAndSort(mapped);
+          const didChange = listChanged(rawPhotosRef.current, next);
+          setRawPhotos(next);
+          if (didChange) setMediaVersion((v) => v + 1);
+        } else {
+          setRawPhotos((prev) => dedupeAndSort([...prev, ...mapped]));
+        }
         setTotalCount(result.totalCount);
         endCursorRef.current = result.endCursor;
         setHasMore(result.hasNextPage);
@@ -146,21 +186,79 @@ function usePhotosController() {
         }
       }
     },
-    [permission],
+    [isAuthorized],
   );
+
+  // Merge new/edited/removed items from the newest page without wiping older scrolled pages.
+  const syncLibrary = useCallback(async () => {
+    if (!isAuthorized) return;
+    try {
+      const result = await MediaLibrary.getAssetsAsync({
+        mediaType: ["photo", "video"],
+        first: PAGE_SIZE,
+        sortBy: [[SORT_KEY, false]],
+      });
+      const top = result.assets[0];
+      headSigRef.current = `${result.totalCount}:${top?.id ?? ""}:${top?.modificationTime ?? 0}`;
+      const fresh = mapAssets(result.assets);
+      const freshIds = new Set(fresh.map((p) => p.id));
+      const prev = rawPhotosRef.current;
+
+      let next: Photo[];
+      if (prev.length <= PAGE_SIZE || result.totalCount <= PAGE_SIZE) {
+        next = dedupeAndSort(fresh);
+      } else {
+        const oldestFreshTime =
+          fresh.length > 0
+            ? Math.min(...fresh.map((p) => p.modificationTime || p.creationTime))
+            : 0;
+        const keptTail = prev.filter((p) => {
+          if (freshIds.has(p.id)) return false;
+          const t = p.modificationTime || p.creationTime;
+          return t < oldestFreshTime;
+        });
+        next = dedupeAndSort([...fresh, ...keptTail]);
+      }
+
+      if (listChanged(prev, next)) {
+        setRawPhotos(next);
+        setMediaVersion((v) => v + 1);
+      }
+      setTotalCount(result.totalCount);
+    } catch {}
+  }, [isAuthorized]);
+
+  const scheduleSync = useCallback(() => {
+    if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
+    debounceTimerRef.current = setTimeout(() => {
+      debounceTimerRef.current = null;
+      syncLibrary();
+    }, SYNC_DEBOUNCE_MS);
+  }, [syncLibrary]);
+
+  const checkForNewMedia = useCallback(async () => {
+    if (!isAuthorized) return;
+    try {
+      const head = await MediaLibrary.getAssetsAsync({
+        mediaType: ["photo", "video"],
+        first: 1,
+        sortBy: [[SORT_KEY, false]],
+      });
+      const top = head.assets[0];
+      const sig = `${head.totalCount}:${top?.id ?? ""}:${top?.modificationTime ?? 0}`;
+      if (sig !== headSigRef.current) {
+        await syncLibrary();
+      }
+    } catch {}
+  }, [isAuthorized, syncLibrary]);
 
   const loadMore = useCallback(async () => {
     if (!hasMore) return;
     await loadPage(endCursorRef.current, false);
   }, [hasMore, loadPage]);
 
-  /**
-   * Fetch the entire library fresh from the system, bypassing the paginated
-   * in-memory list. Used when a face scan needs to be certain it has seen every
-   * photo on the device (new ones may not have made it into the grid yet).
-   */
   const loadAllPhotos = useCallback(async (): Promise<Photo[]> => {
-    if (permission !== "granted" && permission !== "limited") return [];
+    if (!isAuthorized) return [];
     const all: Photo[] = [];
     const seen = new Set<string>();
     let after: string | undefined;
@@ -170,7 +268,7 @@ function usePhotosController() {
         mediaType: ["photo", "video"],
         first: PAGE_SIZE,
         after,
-        sortBy: [[MediaLibrary.SortBy.creationTime, false]],
+        sortBy: [[SORT_KEY, false]],
       });
       for (const p of mapAssets(result.assets)) {
         if (seen.has(p.id)) continue;
@@ -180,8 +278,8 @@ function usePhotosController() {
       after = result.endCursor;
       hasNext = result.hasNextPage;
     }
-    return all;
-  }, [permission]);
+    return dedupeAndSort(all);
+  }, [isAuthorized]);
 
   const refresh = useCallback(async () => {
     endCursorRef.current = undefined;
@@ -266,38 +364,78 @@ function usePhotosController() {
   }, []);
 
   useEffect(() => {
-    if (permission === "granted" || permission === "limited") refresh();
-  }, [permission, refresh]);
+    if (isAuthorized) refresh();
+  }, [isAuthorized, refresh]);
 
   useEffect(() => {
-    if (Platform.OS === "web") return;
+    if (Platform.OS === "web" || !isAuthorized) return;
     const sub = MediaLibrary.addListener(() => {
-      refresh();
+      scheduleSync();
     });
-    return () => sub.remove();
-  }, [refresh]);
+    return () => {
+      sub.remove();
+      if (debounceTimerRef.current) {
+        clearTimeout(debounceTimerRef.current);
+        debounceTimerRef.current = null;
+      }
+    };
+  }, [isAuthorized, scheduleSync]);
 
   useEffect(() => {
     const sub = AppState.addEventListener("change", (s) => {
       if (s === "active") {
-        refreshPermission();
-        refresh();
+        refreshPermission().then((status) => {
+          if (status === "granted" || status === "limited") {
+            syncLibrary();
+            if (resumeTimerRef.current) clearTimeout(resumeTimerRef.current);
+            resumeTimerRef.current = setTimeout(() => {
+              resumeTimerRef.current = null;
+              checkForNewMedia();
+            }, RESUME_RECHECK_MS);
+          }
+        });
       }
     });
-    return () => sub.remove();
-  }, [refreshPermission, refresh]);
+    return () => {
+      sub.remove();
+      if (resumeTimerRef.current) {
+        clearTimeout(resumeTimerRef.current);
+        resumeTimerRef.current = null;
+      }
+    };
+  }, [refreshPermission, syncLibrary, checkForNewMedia]);
+
+  // Lightweight foreground check catches OEM ROMs that suppress ContentObserver events.
+  useEffect(() => {
+    if (Platform.OS === "web" || !isAuthorized) return;
+    const id = setInterval(() => {
+      if (AppState.currentState === "active") {
+        checkForNewMedia();
+      }
+    }, FOREGROUND_POLL_MS);
+    return () => clearInterval(id);
+  }, [isAuthorized, checkForNewMedia]);
 
   const deletedIds = useMemo(
     () => new Set(deletedItems.map((item) => item.id)),
     [deletedItems],
   );
 
+  const excludedAlbumSet = useMemo(
+    () => new Set(settings.excludedAlbumIds),
+    [settings.excludedAlbumIds],
+  );
+
   const photos = useMemo(
     () =>
       rawPhotos.filter(
-        (p) => !deletedIds.has(p.id) && !archivedIds.has(p.id) && !hiddenIds.has(p.id),
+        (p) =>
+          !deletedIds.has(p.id) &&
+          !archivedIds.has(p.id) &&
+          !hiddenIds.has(p.id) &&
+          !(p.albumId && excludedAlbumSet.has(p.albumId)),
       ),
-    [rawPhotos, deletedIds, archivedIds, hiddenIds],
+    [rawPhotos, deletedIds, archivedIds, hiddenIds, excludedAlbumSet],
   );
 
   const archivedPhotos = useMemo(
@@ -482,6 +620,7 @@ function usePhotosController() {
     () => ({
       permission,
       photos,
+      allPhotos: rawPhotos,
       archivedPhotos,
       hiddenPhotos,
       hiddenIds,
@@ -491,11 +630,13 @@ function usePhotosController() {
       loading,
       hasMore,
       totalCount: rawPhotos.length,
+      mediaVersion,
       requestPermission,
       refreshPermission,
       loadMore,
       loadAllPhotos,
       refresh,
+      syncLibrary,
       moveToRecentlyDeleted,
       moveToRecentlyDeletedBulk,
       restoreDeletedPhoto,
@@ -514,6 +655,7 @@ function usePhotosController() {
     [
       permission,
       photos,
+      rawPhotos,
       archivedPhotos,
       hiddenPhotos,
       hiddenIds,
@@ -523,11 +665,13 @@ function usePhotosController() {
       loading,
       hasMore,
       rawPhotos.length,
+      mediaVersion,
       requestPermission,
       refreshPermission,
       loadMore,
       loadAllPhotos,
       refresh,
+      syncLibrary,
       moveToRecentlyDeleted,
       moveToRecentlyDeletedBulk,
       restoreDeletedPhoto,

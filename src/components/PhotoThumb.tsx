@@ -1,7 +1,7 @@
 import { Image } from "expo-image";
 import { Ionicons } from "@expo/vector-icons";
 import { memo, useCallback } from "react";
-import { Pressable, StyleSheet, View, Text } from "react-native";
+import { Pressable, StyleSheet, Text, View } from "react-native";
 import { useTheme } from "../theme/ThemeProvider";
 import type { Photo } from "../hooks/usePhotos";
 
@@ -46,13 +46,20 @@ function PhotoThumbImpl({
     <Pressable
       onPress={handlePress}
       onLongPress={handleLongPress}
-      delayLongPress={350}
-      style={[styles.pressable, { width: size, height: size }]}
+      delayLongPress={300}
+      accessibilityRole="button"
+      accessibilityLabel={`${photo.mediaType} ${photo.filename}`}
+      accessibilityState={inSelectMode ? { selected } : undefined}
+      style={({ pressed }) => [
+        styles.pressable,
+        { width: size, height: size, opacity: pressed ? 0.85 : 1 },
+      ]}
     >
       <View
         style={[
           styles.tile,
           { borderRadius: radius, backgroundColor: colors.thumbPlaceholder },
+          selected && styles.tileSelected,
         ]}
       >
         {hasVisual ? (
@@ -96,7 +103,7 @@ function PhotoThumbImpl({
         )}
 
         {selected && <View style={styles.selectedDim} />}
-        {selected && <View style={[styles.selectionRing, { borderRadius: radius }]} />}
+        {selected && <View style={[styles.selectionRing, { borderRadius: 8 }]} />}
 
         {isVideo && (
           <View style={styles.durationBadge}>
@@ -157,9 +164,9 @@ export const PhotoThumb = memo(PhotoThumbImpl, (prev, next) => {
 const styles = StyleSheet.create({
   pressable: { padding: 1 },
   tile: { flex: 1, overflow: "hidden" },
-
+  tileSelected: { transform: [{ scale: 0.9 }], borderRadius: 8 },
   mediaPlaceholder: {
-    position: "absolute" as const,
+    position: "absolute",
     top: 0,
     left: 0,
     right: 0,
@@ -168,30 +175,24 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   audioBg: { backgroundColor: "#111" },
-  unknownBadge: {
-    position: "absolute",
-    bottom: 4,
-    right: 5,
-  },
-
+  unknownBadge: { position: "absolute", bottom: 4, right: 5 },
   selectionRing: {
-    position: "absolute" as const,
+    position: "absolute",
     top: 0,
     left: 0,
     right: 0,
     bottom: 0,
-    borderWidth: 2.5,
+    borderWidth: 2,
     borderColor: "rgba(255,255,255,0.95)",
   },
   selectedDim: {
-    position: "absolute" as const,
+    position: "absolute",
     top: 0,
     left: 0,
     right: 0,
     bottom: 0,
-    backgroundColor: "rgba(0,0,0,0.22)",
+    backgroundColor: "rgba(0,0,0,0.2)",
   },
-
   durationBadge: {
     position: "absolute",
     bottom: 4,
@@ -201,14 +202,14 @@ const styles = StyleSheet.create({
     paddingHorizontal: 5,
     paddingVertical: 2,
     borderRadius: 4,
-    backgroundColor: "rgba(0,0,0,0.50)",
+    backgroundColor: "rgba(0,0,0,0.52)",
   },
   durationText: {
     color: "#FFF",
-    fontSize: 11,
+    fontSize: 10.5,
     fontWeight: "600",
+    fontVariant: ["tabular-nums"],
   },
-
   favBadge: {
     position: "absolute",
     bottom: 5,
@@ -216,26 +217,25 @@ const styles = StyleSheet.create({
     width: 18,
     height: 18,
     borderRadius: 9,
-    backgroundColor: "rgba(0,0,0,0.38)",
+    backgroundColor: "rgba(0,0,0,0.4)",
     alignItems: "center",
     justifyContent: "center",
   },
-
   checkCircle: {
     position: "absolute",
     top: 5,
     right: 5,
-    width: 20,
-    height: 20,
-    borderRadius: 10,
+    width: 21,
+    height: 21,
+    borderRadius: 11,
     borderWidth: 1.5,
-    borderColor: "rgba(255,255,255,0.90)",
-    backgroundColor: "rgba(0,0,0,0.28)",
+    borderColor: "rgba(255,255,255,0.92)",
+    backgroundColor: "rgba(0,0,0,0.3)",
     alignItems: "center",
     justifyContent: "center",
   },
   checkCircleSelected: {
-    backgroundColor: "rgba(255,255,255,0.96)",
-    borderColor: "rgba(255,255,255,0.96)",
+    backgroundColor: "rgba(255,255,255,0.98)",
+    borderColor: "rgba(255,255,255,0.98)",
   },
 });

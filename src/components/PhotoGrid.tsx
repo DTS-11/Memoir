@@ -1,6 +1,7 @@
 import { FlashList, type ListRenderItem, type FlashListRef } from "@shopify/flash-list";
 import { memo, useCallback, useMemo, useRef, type MutableRefObject } from "react";
 import {
+  RefreshControl,
   StyleSheet,
   Text,
   View,
@@ -39,6 +40,9 @@ type Props = {
   onScrollY?: (y: number) => void;
   /** Called once after layout with the full content height. */
   onContentHeight?: (h: number) => void;
+  /** Pull-to-refresh state and handler. */
+  refreshing?: boolean;
+  onRefresh?: () => void;
 };
 
 const SectionHeader = memo(function SectionHeader({
@@ -90,8 +94,11 @@ export function PhotoGrid({
   onSectionChange,
   onScrollY,
   onContentHeight,
+  refreshing = false,
+  onRefresh,
 }: Props) {
   const { width } = useWindowDimensions();
+  const { colors } = useTheme();
   const columns = FAMILY_COLUMNS[family];
   const tileSize = width / columns;
 
@@ -255,6 +262,17 @@ export function PhotoGrid({
       scrollEventThrottle={16}
       onContentSizeChange={handleContentSizeChange}
       scrollEnabled={scrollEnabled}
+      refreshControl={
+        onRefresh ? (
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={onRefresh}
+            tintColor={colors.accent}
+            colors={[colors.accent]}
+            progressViewOffset={contentTopPadding}
+          />
+        ) : undefined
+      }
     />
   );
 }

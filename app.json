@@ -14,7 +14,8 @@
       "infoPlist": {
         "NSPhotoLibraryUsageDescription": "Memoir needs access to your photo library to display your photos.",
         "NSPhotoLibraryAddUsageDescription": "Memoir needs permission to save photos to your library.",
-        "NSFaceIDUsageDescription": "Memoir uses Face ID to unlock Hidden photos."
+        "NSFaceIDUsageDescription": "Memoir uses Face ID to unlock Hidden photos.",
+        "CADisableMinimumFrameDurationOnPhone": true
       }
     },
     "android": {

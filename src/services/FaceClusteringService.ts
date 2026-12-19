@@ -131,7 +131,7 @@ export function clusterFaces(
     let bestVotes = 0;
     let bestScore = -1;
     for (const [pid, count] of votes) {
-      const p = existingPersons.find(x => x.id === pid);
+      const p = existingPersons.find((x) => x.id === pid);
       // Give a massive boost if the person has a user-assigned name
       const score = p?.name ? count + 1000000 : count;
       if (score > bestScore) {
@@ -143,9 +143,11 @@ export function clusterFaces(
 
     // Keep existing ID when >= 1/3 of cluster faces agree on it,
     // OR if the best ID has a user-defined name (which means we should definitely keep it to not lose the name).
-    const keepExisting = bestId != null && (bestScore >= 1000000 || bestVotes >= Math.max(1, faceIds.length / 3));
-    const personId =
-      keepExisting
+    const keepExisting =
+      bestId != null &&
+      (bestScore >= 1000000 || bestVotes >= Math.max(1, faceIds.length / 3));
+    const personId: string =
+      keepExisting && bestId != null
         ? bestId
         : `person_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 6)}`;
 

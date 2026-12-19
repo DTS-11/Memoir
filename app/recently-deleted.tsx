@@ -16,6 +16,8 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { usePhotos, type RecentlyDeletedPhoto } from "../src/hooks/usePhotos";
 import { useTheme } from "../src/theme/ThemeProvider";
 import { GlassView } from "../src/components/GlassView";
+import { photoToParams } from "../src/utils/photoParams";
+import { setViewerSession } from "../src/services/viewerSession";
 
 function daysRemaining(deletedAt: number): string {
   const elapsed = (Date.now() - deletedAt) / (1000 * 60 * 60 * 24);
@@ -150,7 +152,15 @@ export default function RecentlyDeletedScreen() {
             if (selecting) {
               toggleSelect(item.id);
             } else {
-              enterSelect(item.id);
+              setViewerSession({
+                photos: deletedItems,
+                title: "Recently Deleted",
+                mode: "deleted",
+              });
+              router.push({
+                pathname: "/photo/[id]",
+                params: { ...photoToParams(item) },
+              });
             }
           }}
           onLongPress={() => {
@@ -185,7 +195,7 @@ export default function RecentlyDeletedScreen() {
         </Pressable>
       );
     },
-    [selecting, selected, tileSize, toggleSelect, enterSelect],
+    [selecting, selected, tileSize, toggleSelect, enterSelect, deletedItems],
   );
 
   const keyExtractor = useCallback((item: RecentlyDeletedPhoto) => item.id, []);

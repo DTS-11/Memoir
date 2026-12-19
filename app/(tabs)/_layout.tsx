@@ -7,11 +7,12 @@ export default function TabsLayout() {
       tabBar={(props) => <Dock {...props} />}
       screenOptions={{
         headerShown: false,
-        animation: "fade",
+        animation: "none",
         freezeOnBlur: true,
       }}
     >
       <Tabs.Screen name="index" options={{ title: "Library" }} />
+      <Tabs.Screen name="for-you" options={{ title: "For You" }} />
       <Tabs.Screen name="albums" options={{ title: "Browse" }} />
     </Tabs>
   );

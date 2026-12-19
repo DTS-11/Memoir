@@ -72,25 +72,30 @@ async function scanAllAssets(): Promise<{
   return { counts, totalCount };
 }
 
-export function useMediaCounts(enabled: boolean): Record<string, number> {
+export function useMediaCounts(enabled: boolean, refreshKey = 0): Record<string, number> {
   const [counts, setCounts] = useState<Record<string, number>>({});
 
   useEffect(() => {
     if (!enabled) return;
 
     async function run() {
-      // Load cached counts immediately so the UI isn't blank while scanning.
       const raw = await AsyncStorage.getItem(COUNTS_CACHE_KEY).catch(() => null);
       const cache: Cache | null = raw ? JSON.parse(raw) : null;
       if (cache) setCounts(cache.counts);
 
-      // Cheap check: how many total assets are there right now?
-      const headRes = await MediaLibrary.getAssetsAsync({ first: 1 }).catch(() => null);
+      const headRes = await MediaLibrary.getAssetsAsync({
+        mediaType: ["photo", "video", "audio", "unknown"],
+        first: 1,
+      }).catch(() => null);
       const currentTotal = headRes?.totalCount ?? 0;
 
-      // If the cache is fresh (< 1 h) and total count unchanged, we're done.
       const cacheAge = Date.now() - (cache?.ts ?? 0);
-      if (cache && cache.totalCount === currentTotal && cacheAge < 60 * 60 * 1000) {
+      if (
+        refreshKey === 0 &&
+        cache &&
+        cache.totalCount === currentTotal &&
+        cacheAge < 60 * 60 * 1000
+      ) {
         return;
       }
 
@@ -117,7 +122,7 @@ export function useMediaCounts(enabled: boolean): Record<string, number> {
     }
 
     run().catch(() => {});
-  }, [enabled]);
+  }, [enabled, refreshKey]);
 
   return counts;
 }

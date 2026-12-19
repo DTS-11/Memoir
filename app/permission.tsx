@@ -55,9 +55,13 @@ export default function PermissionScreen() {
 
         <Pressable
           onPress={handleAllow}
+          accessibilityRole="button"
+          accessibilityLabel="Allow Access"
           style={[styles.primary, { backgroundColor: colors.accent }]}
         >
-          <Text style={styles.primaryLabel}>Allow Access</Text>
+          <Text style={[styles.primaryLabel, { color: colors.onAccent }]}>
+            Allow Access
+          </Text>
         </Pressable>
         <Pressable onPress={() => router.back()} style={styles.secondary}>
           <Text style={[typography.subhead, { color: colors.textSecondary }]}>
@@ -89,13 +93,13 @@ const styles = StyleSheet.create({
   primary: {
     marginTop: 24,
     width: "100%",
-    height: 50,
+    minHeight: 50,
+    paddingVertical: 12,
     borderRadius: 16,
     alignItems: "center",
     justifyContent: "center",
   },
   primaryLabel: {
-    color: "#FFF",
     fontWeight: "700",
     fontSize: 16,
   },

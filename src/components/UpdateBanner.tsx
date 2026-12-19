@@ -3,6 +3,7 @@ import { Linking, Pressable, StyleSheet, Text, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import Animated, {
   useAnimatedStyle,
+  useReducedMotion,
   useSharedValue,
   withSpring,
   withTiming,
@@ -12,32 +13,30 @@ import * as Haptics from "expo-haptics";
 import { GlassView } from "./GlassView";
 import { useTheme } from "../theme/ThemeProvider";
 import { useAppUpdate } from "../hooks/useAppUpdate";
+import { EASE_OUT, SPRING_SETTLE } from "../utils/motion";
 
 export function UpdateBanner() {
   const insets = useSafeAreaInsets();
+  const reduced = useReducedMotion();
   const { colors, typography } = useTheme();
   const { update, dismiss } = useAppUpdate();
 
-  const translateY = useSharedValue(-120);
+  const translateY = useSharedValue(reduced ? 0 : -120);
   const opacity = useSharedValue(0);
 
   useEffect(() => {
     if (update) {
-      translateY.value = withSpring(0, {
-        damping: 24,
-        stiffness: 220,
-        mass: 0.9,
-      });
-      opacity.value = withTiming(1, { duration: 220 });
+      translateY.set(reduced ? 0 : withSpring(0, SPRING_SETTLE));
+      opacity.set(withTiming(1, { duration: 220, easing: EASE_OUT }));
     } else {
-      translateY.value = withTiming(-120, { duration: 200 });
-      opacity.value = withTiming(0, { duration: 200 });
+      translateY.set(reduced ? 0 : withTiming(-120, { duration: 180, easing: EASE_OUT }));
+      opacity.set(withTiming(0, { duration: 160, easing: EASE_OUT }));
     }
-  }, [update, translateY, opacity]);
+  }, [update, translateY, opacity, reduced]);
 
   const style = useAnimatedStyle(() => ({
-    transform: [{ translateY: translateY.value }],
-    opacity: opacity.value,
+    transform: [{ translateY: translateY.get() }],
+    opacity: opacity.get(),
   }));
 
   if (!update) return null;
@@ -74,12 +73,20 @@ export function UpdateBanner() {
         </View>
         <Pressable
           onPress={open}
+          accessibilityRole="button"
+          accessibilityLabel={`Download Memoir ${update.latestVersion}`}
           hitSlop={8}
           style={[styles.cta, { backgroundColor: colors.accent }]}
         >
-          <Text style={styles.ctaLabel}>Update</Text>
+          <Text style={[styles.ctaLabel, { color: colors.onAccent }]}>Update</Text>
         </Pressable>
-        <Pressable onPress={dismiss} hitSlop={10} style={styles.dismiss}>
+        <Pressable
+          onPress={dismiss}
+          accessibilityRole="button"
+          accessibilityLabel="Dismiss update banner"
+          hitSlop={10}
+          style={styles.dismiss}
+        >
           <Ionicons name="close" size={18} color={colors.textSecondary} />
         </Pressable>
       </GlassView>
@@ -114,13 +121,13 @@ const styles = StyleSheet.create({
   },
   cta: {
     paddingHorizontal: 14,
-    height: 32,
+    minHeight: 32,
+    paddingVertical: 6,
     borderRadius: 10,
     alignItems: "center",
     justifyContent: "center",
   },
   ctaLabel: {
-    color: "#FFF",
     fontSize: 13,
     fontWeight: "700",
   },

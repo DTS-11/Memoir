@@ -7,12 +7,14 @@ import * as LocalAuthentication from "expo-local-authentication";
 import * as Haptics from "expo-haptics";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { usePhotos, type Photo } from "../src/hooks/usePhotos";
+import { useSettings } from "../src/hooks/useSettings";
 import { useTheme } from "../src/theme/ThemeProvider";
 import { PhotoThumb } from "../src/components/PhotoThumb";
 import { EmptyState } from "../src/components/EmptyState";
 import type { GridItem } from "../src/utils/grouping";
 import { buildGrid } from "../src/utils/grouping";
 import { photoToParams } from "../src/utils/photoParams";
+import { setViewerSession } from "../src/services/viewerSession";
 
 const COLS = 3;
 
@@ -22,6 +24,7 @@ export default function HiddenScreen() {
   const { colors, typography } = useTheme();
   const insets = useSafeAreaInsets();
   const { hiddenPhotos, unhidePhoto, hidePhotosBulk, deleteForeverBulk } = usePhotos();
+  const { settings, loaded: settingsLoaded } = useSettings();
   const listRef = useRef<FlashListRef<GridItem> | null>(null);
   const [tileWidth, setTileWidth] = useState(0);
   const [gate, setGate] = useState<GateState>("checking");
@@ -55,12 +58,21 @@ export default function HiddenScreen() {
   }, []);
 
   useEffect(() => {
+    if (!settingsLoaded) return;
+    if (!settings.lockHidden) {
+      setGate("unlocked");
+      return;
+    }
     tryUnlock();
-  }, [tryUnlock]);
+  }, [settingsLoaded, settings.lockHidden, tryUnlock]);
 
-  const onPressPhoto = useCallback((p: Photo) => {
-    router.push({ pathname: "/photo/[id]", params: { ...photoToParams(p) } });
-  }, []);
+  const onPressPhoto = useCallback(
+    (p: Photo) => {
+      setViewerSession({ photos: hiddenPhotos, title: "Hidden", mode: "hidden" });
+      router.push({ pathname: "/photo/[id]", params: { ...photoToParams(p) } });
+    },
+    [hiddenPhotos],
+  );
 
   const toggleSelect = useCallback((photo: Photo) => {
     Haptics.selectionAsync();

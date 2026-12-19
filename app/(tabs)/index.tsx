@@ -4,6 +4,7 @@ import {
   Alert,
   Platform,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   View,
@@ -14,19 +15,22 @@ import * as Sharing from "expo-sharing";
 import * as FileSystem from "expo-file-system/legacy";
 import * as MediaLibrary from "expo-media-library/legacy";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
-import { runOnJS } from "react-native-worklets";
+import { scheduleOnRN } from "react-native-worklets";
 import { Ionicons } from "@expo/vector-icons";
 import { router } from "expo-router";
 import * as Haptics from "expo-haptics";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Animated, {
   useAnimatedStyle,
+  useReducedMotion,
   useSharedValue,
+  withSequence,
   withSpring,
   withTiming,
-  withSequence,
 } from "react-native-reanimated";
+import type { FlashListRef } from "@shopify/flash-list";
 import { usePhotos, type Photo } from "../../src/hooks/usePhotos";
+import { useSettings } from "../../src/hooks/useSettings";
 import { useTheme } from "../../src/theme/ThemeProvider";
 import { PhotoGrid } from "../../src/components/PhotoGrid";
 import { GlassView } from "../../src/components/GlassView";
@@ -36,28 +40,27 @@ import { FastScrollBar } from "../../src/components/FastScrollBar";
 import {
   buildGrid,
   computeSectionOffsets,
-  gridIndexForPhoto,
-  photoIndexFromTouch,
   DEFAULT_FAMILY,
   FAMILY_COLUMNS,
+  gridIndexForPhoto,
+  photoIndexFromTouch,
   zoomInFamily,
   zoomOutFamily,
+  type GridItem,
   type LayoutFamily,
 } from "../../src/utils/grouping";
 import { addTabScrollToTopListener } from "../../src/hooks/useTabScrollToTop";
 import { photoToParams } from "../../src/utils/photoParams";
-import type { FlashListRef } from "@shopify/flash-list";
-import type { GridItem } from "../../src/utils/grouping";
+import { setViewerSession } from "../../src/services/viewerSession";
+import { clamp, EASE_OUT, SPRING_SHEET, SPRING_SNAP } from "../../src/utils/motion";
+import { semantic } from "../../src/theme/tokens";
 
-const TOOLBAR_HEIGHT = 56;
+const TOOLBAR_HEIGHT = 58;
 const FAMILY_KEY = "memoir.layoutFamily.v1";
 const MEDIA_FILTER_KEY = "memoir.mediaFilter.v1";
-const SELECT_BAR_SPRING = { damping: 22, stiffness: 280, mass: 0.8 } as const;
-const ZOOM_SPRING = { damping: 18, stiffness: 300, mass: 0.7 } as const;
-const CHIPS_H = 52;
-
-const PINCH_IN_THRESHOLD = 1.08; // intentionally low for effortless trigger
-const PINCH_OUT_THRESHOLD = 0.93;
+const CHIPS_H = 48;
+const PINCH_IN_THRESHOLD = 1.09;
+const PINCH_OUT_THRESHOLD = 0.92;
 
 type MediaFilter = "all" | "photo" | "video";
 
@@ -67,8 +70,16 @@ const MEDIA_FILTERS: { key: MediaFilter; label: string }[] = [
   { key: "video", label: "Videos" },
 ];
 
+const FAMILY_LABELS: { key: LayoutFamily; label: string }[] = [
+  { key: "years", label: "Y" },
+  { key: "months", label: "M" },
+  { key: "days", label: "D" },
+  { key: "all", label: "All" },
+];
+
 export default function Library() {
   const { colors, typography } = useTheme();
+  const { settings } = useSettings();
   const insets = useSafeAreaInsets();
   const {
     permission,
@@ -76,6 +87,7 @@ export default function Library() {
     loading,
     requestPermission,
     loadMore,
+    refresh,
     favoriteIds,
     setFavoritesBulk,
     moveToRecentlyDeletedBulk,
@@ -83,9 +95,15 @@ export default function Library() {
     hidePhotosBulk,
   } = usePhotos();
 
+  const reduced = useReducedMotion();
   const { width, height } = useWindowDimensions();
 
-  const [family, setFamily] = useState<LayoutFamily>(DEFAULT_FAMILY);
+  const [family, setFamily] = useState<LayoutFamily>(
+    settings.defaultFamily ?? DEFAULT_FAMILY,
+  );
+  const [mediaFilter, setMediaFilter] = useState<MediaFilter>("all");
+  const [sortAsc, setSortAsc] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
 
   useEffect(() => {
     AsyncStorage.getItem(FAMILY_KEY)
@@ -102,8 +120,6 @@ export default function Library() {
       .catch(() => {});
   }, []);
 
-  const [mediaFilter, setMediaFilter] = useState<MediaFilter>("all");
-
   useEffect(() => {
     AsyncStorage.getItem(MEDIA_FILTER_KEY)
       .then((saved) => {
@@ -114,37 +130,39 @@ export default function Library() {
       .catch(() => {});
   }, []);
 
-  const filteredPhotos = useMemo(
-    () =>
-      mediaFilter === "all" ? photos : photos.filter((p) => p.mediaType === mediaFilter),
-    [photos, mediaFilter],
-  );
+  const filteredPhotos = useMemo(() => {
+    const base =
+      mediaFilter === "all" ? photos : photos.filter((p) => p.mediaType === mediaFilter);
+    return sortAsc ? [...base].reverse() : base;
+  }, [photos, mediaFilter, sortAsc]);
 
   const [inSelectMode, setInSelectMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [sectionTitle, setSectionTitle] = useState<string | null>(null);
   const [sectionSub, setSectionSub] = useState<string | undefined>();
 
-  // Refs kept in sync for use inside gesture worklet callbacks
   const scrollYRef = useRef(0);
   const dragAnchorIndexRef = useRef(-1);
   const lastDragIndexRef = useRef(-1);
-
   const gridRef = useRef<FlashListRef<GridItem> | null>(null);
-  const toolbarOffset = useSharedValue(TOOLBAR_HEIGHT + 20);
+  const contentHeightRef = useRef(1);
+  const zoomAnchorRef = useRef<string | null>(null);
+
+  const toolbarOffset = useSharedValue(TOOLBAR_HEIGHT + 24);
   const toolbarOpacity = useSharedValue(0);
   const scrollFraction = useSharedValue(0);
-  const contentHeightRef = useRef(1);
-
   const gridScale = useSharedValue(1);
   const gridOpacity = useSharedValue(1);
   const hasTriggered = useSharedValue(false);
   const inSelectModeShared = useSharedValue(false);
-  const zoomAnchorRef = useRef<string | null>(null);
 
   useEffect(() => {
-    inSelectModeShared.value = inSelectMode;
-  }, [inSelectMode, inSelectModeShared]);
+    inSelectModeShared.set(inSelectMode);
+    toolbarOffset.set(withSpring(inSelectMode ? 0 : TOOLBAR_HEIGHT + 24, SPRING_SHEET));
+    toolbarOpacity.set(
+      withTiming(inSelectMode ? 1 : 0, { duration: 150, easing: EASE_OUT }),
+    );
+  }, [inSelectMode, inSelectModeShared, toolbarOffset, toolbarOpacity]);
 
   useEffect(() => {
     return addTabScrollToTopListener("index", () => {
@@ -152,13 +170,21 @@ export default function Library() {
     });
   }, []);
 
-  useEffect(() => {
-    toolbarOffset.value = withSpring(
-      inSelectMode ? 0 : TOOLBAR_HEIGHT + 20,
-      SELECT_BAR_SPRING,
-    );
-    toolbarOpacity.value = withTiming(inSelectMode ? 1 : 0, { duration: 150 });
-  }, [inSelectMode, toolbarOffset, toolbarOpacity]);
+  const handleRefresh = useCallback(async () => {
+    setRefreshing(true);
+    try {
+      await refresh();
+    } finally {
+      setRefreshing(false);
+    }
+  }, [refresh]);
+
+  const photosRef = useRef(filteredPhotos);
+  photosRef.current = filteredPhotos;
+  const gridItemsRef = useRef<GridItem[]>([]);
+  const columnsRef = useRef(0);
+  const tileSizeRef = useRef(0);
+  const headerHeightRef = useRef(0);
 
   const captureZoomAnchor = useCallback((focalX: number, focalY: number) => {
     const ps = photosRef.current;
@@ -176,74 +202,81 @@ export default function Library() {
     if (photo) zoomAnchorRef.current = photo.id;
   }, []);
 
-  const doZoomIn = useCallback(
-    (focalX = width / 2, focalY = height / 2) => {
-      setFamily((f) => {
-        const next = zoomInFamily(f);
-        if (next !== f) {
-          Haptics.selectionAsync();
-          captureZoomAnchor(focalX, focalY);
-          gridScale.value = withSequence(
-            withTiming(1.06, { duration: 80 }),
-            withSpring(1, ZOOM_SPRING),
+  const switchFamily = useCallback(
+    (
+      next: LayoutFamily,
+      direction: "in" | "out" = "in",
+      focalX = width / 2,
+      focalY = height / 2,
+    ) => {
+      setFamily((prev) => {
+        if (prev === next) return prev;
+        Haptics.selectionAsync();
+        captureZoomAnchor(focalX, focalY);
+        if (!reduced) {
+          gridScale.set(
+            withSequence(
+              withTiming(direction === "in" ? 1.05 : 0.95, {
+                duration: 80,
+                easing: EASE_OUT,
+              }),
+              withSpring(1, SPRING_SNAP),
+            ),
           );
-          gridOpacity.value = withTiming(0.45, { duration: 70 });
-          AsyncStorage.setItem(FAMILY_KEY, next).catch(() => {});
         }
+        gridOpacity.set(withTiming(0.5, { duration: 70, easing: EASE_OUT }));
+        AsyncStorage.setItem(FAMILY_KEY, next).catch(() => {});
         return next;
       });
     },
-    [captureZoomAnchor, gridScale, gridOpacity, height, width],
+    [captureZoomAnchor, gridOpacity, gridScale, height, reduced, width],
+  );
+
+  const doZoomIn = useCallback(
+    (focalX = width / 2, focalY = height / 2) => {
+      const next = zoomInFamily(family);
+      if (next !== family) switchFamily(next, "in", focalX, focalY);
+    },
+    [family, height, switchFamily, width],
   );
 
   const doZoomOut = useCallback(
     (focalX = width / 2, focalY = height / 2) => {
-      setFamily((f) => {
-        const next = zoomOutFamily(f);
-        if (next !== f) {
-          Haptics.selectionAsync();
-          captureZoomAnchor(focalX, focalY);
-          gridScale.value = withSequence(
-            withTiming(0.94, { duration: 80 }),
-            withSpring(1, ZOOM_SPRING),
-          );
-          gridOpacity.value = withTiming(0.45, { duration: 70 });
-          AsyncStorage.setItem(FAMILY_KEY, next).catch(() => {});
-        }
-        return next;
-      });
+      const next = zoomOutFamily(family);
+      if (next !== family) switchFamily(next, "out", focalX, focalY);
     },
-    [captureZoomAnchor, gridScale, gridOpacity, height, width],
+    [family, height, switchFamily, width],
   );
 
-  const pinch = Gesture.Pinch()
-    .onStart(() => {
-      hasTriggered.value = false;
-    })
-    .onUpdate((e) => {
-      if (inSelectModeShared.value) return;
-      gridScale.value = Math.max(0.82, Math.min(1.22, e.scale));
-      if (hasTriggered.value) return;
-      if (e.scale > PINCH_IN_THRESHOLD) {
-        hasTriggered.value = true;
-        runOnJS(doZoomIn)(e.focalX, e.focalY);
-      } else if (e.scale < PINCH_OUT_THRESHOLD) {
-        hasTriggered.value = true;
-        runOnJS(doZoomOut)(e.focalX, e.focalY);
-      }
-    })
-    .onEnd(() => {
-      gridScale.value = withSpring(1, ZOOM_SPRING);
-    });
+  const pinch = useMemo(
+    () =>
+      Gesture.Pinch()
+        .onStart(() => {
+          hasTriggered.set(false);
+        })
+        .onUpdate((e) => {
+          if (inSelectModeShared.get()) return;
+          gridScale.set(clamp(e.scale, 0.85, 1.18));
+          if (hasTriggered.get()) return;
+          if (e.scale > PINCH_IN_THRESHOLD) {
+            hasTriggered.set(true);
+            scheduleOnRN(doZoomIn, e.focalX, e.focalY);
+          } else if (e.scale < PINCH_OUT_THRESHOLD) {
+            hasTriggered.set(true);
+            scheduleOnRN(doZoomOut, e.focalX, e.focalY);
+          }
+        })
+        .onEnd(() => {
+          gridScale.set(withSpring(1, SPRING_SNAP));
+        }),
+    [doZoomIn, doZoomOut, gridScale, hasTriggered, inSelectModeShared],
+  );
 
-  // After the grid rebuilds with a new layout, restore the scroll position so
-  // the section under the pinch stays on screen — like Apple Photos.
   useEffect(() => {
     const anchor = zoomAnchorRef.current;
     if (anchor == null) return;
     zoomAnchorRef.current = null;
-    const items = gridItemsRef.current;
-    const idx = gridIndexForPhoto(items, anchor);
+    const idx = gridIndexForPhoto(gridItemsRef.current, anchor);
     if (idx < 0) return;
     requestAnimationFrame(() => {
       try {
@@ -254,7 +287,7 @@ export default function Library() {
         });
       } catch {}
     });
-    gridOpacity.value = withTiming(1, { duration: 140 });
+    gridOpacity.set(withTiming(1, { duration: 150, easing: EASE_OUT }));
   }, [family, gridOpacity]);
 
   const inSelectModeRef = useRef(inSelectMode);
@@ -264,9 +297,10 @@ export default function Library() {
     setInSelectMode(true);
     if (photo) {
       setSelectedIds(new Set([photo.id]));
-      Haptics.selectionAsync();
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     } else {
       setSelectedIds(new Set());
+      Haptics.selectionAsync();
     }
   }, []);
 
@@ -287,7 +321,11 @@ export default function Library() {
 
   const selectAll = useCallback(() => {
     Haptics.selectionAsync();
-    setSelectedIds(new Set(filteredPhotos.map((p) => p.id)));
+    setSelectedIds((prev) =>
+      prev.size === filteredPhotos.length
+        ? new Set()
+        : new Set(filteredPhotos.map((p) => p.id)),
+    );
   }, [filteredPhotos]);
 
   const onLongPressPhoto = useCallback(
@@ -296,14 +334,6 @@ export default function Library() {
     },
     [enterSelectMode],
   );
-
-  // Stable refs for use inside gesture callbacks (avoid stale closures)
-  const photosRef = useRef(filteredPhotos);
-  photosRef.current = filteredPhotos;
-  const gridItemsRef = useRef<typeof gridItems>([] as typeof gridItems);
-  const columnsRef = useRef(0);
-  const tileSizeRef = useRef(0);
-  const headerHeightRef = useRef(0);
 
   const handleDragStart = useCallback((absX: number, absY: number) => {
     const idx = photoIndexFromTouch(
@@ -358,15 +388,15 @@ export default function Library() {
     () =>
       Gesture.Pan()
         .enabled(inSelectMode)
-        .minDistance(0)
+        .activeOffsetX([-8, 8])
         .onStart((e) => {
-          runOnJS(handleDragStart)(e.absoluteX, e.absoluteY);
+          scheduleOnRN(handleDragStart, e.absoluteX, e.absoluteY);
         })
         .onUpdate((e) => {
-          runOnJS(handleDragMove)(e.absoluteX, e.absoluteY);
+          scheduleOnRN(handleDragMove, e.absoluteX, e.absoluteY);
         })
         .onEnd(() => {
-          runOnJS(handleDragEnd)();
+          scheduleOnRN(handleDragEnd);
         }),
     [inSelectMode, handleDragStart, handleDragMove, handleDragEnd],
   );
@@ -376,50 +406,65 @@ export default function Library() {
     [pinch, dragSelect],
   );
 
-  const onPressPhoto = useCallback((p: Photo) => {
-    router.push({
-      pathname: "/photo/[id]",
-      params: { ...photoToParams(p) },
-    });
-  }, []);
+  const onPressPhoto = useCallback(
+    (p: Photo) => {
+      setViewerSession({ photos: filteredPhotos, mode: "library" });
+      router.push({ pathname: "/photo/[id]", params: { ...photoToParams(p) } });
+    },
+    [filteredPhotos],
+  );
 
   const selectedCount = selectedIds.size;
   const hasSelection = selectedCount > 0;
 
   const shareSelected = useCallback(async () => {
     if (!hasSelection) return;
-    const selected = photos.filter((p) => selectedIds.has(p.id));
+    const selected = filteredPhotos.filter((p) => selectedIds.has(p.id));
     const item = selected[0];
     if (!item) {
       cancelSelectMode();
       return;
     }
 
-    let srcUri: string | null = null;
-    const info = await MediaLibrary.getAssetInfoAsync(item.id).catch(() => null);
-    srcUri = info?.localUri ?? item.uri ?? null;
-
-    if (!srcUri) {
-      Alert.alert("Unable to Share", "Could not resolve local file path for this item.");
-      cancelSelectMode();
-      return;
-    }
-
-    try {
-      let shareUri = srcUri;
-      // Android expo-sharing requires a file:// URI; content:// must be copied to cache first
-      if (Platform.OS === "android" && srcUri.startsWith("content://")) {
-        const ext = item.filename.split(".").pop() ?? "mp4";
-        const dest = `${FileSystem.cacheDirectory}share_${Date.now()}.${ext}`;
-        await FileSystem.copyAsync({ from: srcUri, to: dest });
-        shareUri = dest;
+    const doShare = async () => {
+      const info = await MediaLibrary.getAssetInfoAsync(item.id).catch(() => null);
+      const srcUri = info?.localUri ?? item.uri ?? null;
+      if (!srcUri) {
+        Alert.alert(
+          "Unable to Share",
+          "Could not resolve local file path for this item.",
+        );
+        cancelSelectMode();
+        return;
       }
-      await Sharing.shareAsync(shareUri, { dialogTitle: item.filename });
-    } catch {
-      Alert.alert("Unable to Share", "Could not share this item.");
+      try {
+        let shareUri = srcUri;
+        if (Platform.OS === "android" && srcUri.startsWith("content://")) {
+          const ext = item.filename.split(".").pop() ?? "jpg";
+          const dest = `${FileSystem.cacheDirectory}share_${Date.now()}.${ext}`;
+          await FileSystem.copyAsync({ from: srcUri, to: dest });
+          shareUri = dest;
+        }
+        await Sharing.shareAsync(shareUri, { dialogTitle: item.filename });
+      } catch {
+        Alert.alert("Unable to Share", "Could not share this item.");
+      }
+      cancelSelectMode();
+    };
+
+    if (selected.length > 1) {
+      Alert.alert(
+        "Share First Item?",
+        `Expo's native share sheet shares one item at a time. Share "${item.filename}" now?`,
+        [
+          { text: "Cancel", style: "cancel" },
+          { text: "Share First", onPress: doShare },
+        ],
+      );
+    } else {
+      await doShare();
     }
-    cancelSelectMode();
-  }, [hasSelection, photos, selectedIds, cancelSelectMode]);
+  }, [hasSelection, filteredPhotos, selectedIds, cancelSelectMode]);
 
   const favoriteSelected = useCallback(() => {
     if (!hasSelection) return;
@@ -441,7 +486,7 @@ export default function Library() {
     if (!hasSelection) return;
     Alert.alert(
       `Archive ${selectedCount} Item${selectedCount === 1 ? "" : "s"}?`,
-      "They'll be hidden from your library but accessible in Albums → Archive.",
+      "They'll be moved to Browse → Archive.",
       [
         { text: "Cancel", style: "cancel" },
         {
@@ -456,38 +501,11 @@ export default function Library() {
     );
   }, [hasSelection, selectedCount, selectedIds, archivePhotosBulk, cancelSelectMode]);
 
-  const deleteSelected = useCallback(() => {
-    if (!hasSelection) return;
-    Alert.alert(
-      `Delete ${selectedCount} Item${selectedCount === 1 ? "" : "s"}?`,
-      "They'll be moved to Recently Deleted.",
-      [
-        { text: "Cancel", style: "cancel" },
-        {
-          text: "Delete",
-          style: "destructive",
-          onPress: () => {
-            moveToRecentlyDeletedBulk(photos.filter((p) => selectedIds.has(p.id)));
-            cancelSelectMode();
-            Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
-          },
-        },
-      ],
-    );
-  }, [
-    hasSelection,
-    selectedCount,
-    selectedIds,
-    photos,
-    moveToRecentlyDeletedBulk,
-    cancelSelectMode,
-  ]);
-
   const hideSelected = useCallback(() => {
     if (!hasSelection) return;
     Alert.alert(
       `Hide ${selectedCount} Item${selectedCount === 1 ? "" : "s"}?`,
-      "They'll be removed from your library and only visible in Albums → Hidden, protected by your device lock.",
+      "They'll only be visible in Browse → Hidden, protected by your device lock.",
       [
         { text: "Cancel", style: "cancel" },
         {
@@ -503,6 +521,35 @@ export default function Library() {
     );
   }, [hasSelection, selectedCount, selectedIds, hidePhotosBulk, cancelSelectMode]);
 
+  const deleteSelected = useCallback(() => {
+    if (!hasSelection) return;
+    Alert.alert(
+      `Delete ${selectedCount} Item${selectedCount === 1 ? "" : "s"}?`,
+      "They'll be moved to Recently Deleted for 30 days.",
+      [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: "Delete",
+          style: "destructive",
+          onPress: () => {
+            moveToRecentlyDeletedBulk(
+              filteredPhotos.filter((p) => selectedIds.has(p.id)),
+            );
+            cancelSelectMode();
+            Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
+          },
+        },
+      ],
+    );
+  }, [
+    hasSelection,
+    selectedCount,
+    selectedIds,
+    filteredPhotos,
+    moveToRecentlyDeletedBulk,
+    cancelSelectMode,
+  ]);
+
   const allSelectedFavorited =
     hasSelection && Array.from(selectedIds).every((id) => favoriteIds.has(id));
 
@@ -510,8 +557,8 @@ export default function Library() {
     if (permission === "undetermined") requestPermission();
   }, [permission, requestPermission]);
 
-  const headerHeight = insets.top + 76 + CHIPS_H;
-  const dockClearance = insets.bottom + 90;
+  const headerHeight = insets.top + 74 + CHIPS_H;
+  const dockClearance = insets.bottom + 94;
 
   const handleSectionChange = useCallback((title: string, subtitle?: string) => {
     setSectionTitle(title);
@@ -522,7 +569,7 @@ export default function Library() {
     (y: number) => {
       scrollYRef.current = y;
       const maxY = Math.max(1, contentHeightRef.current - height);
-      scrollFraction.value = Math.max(0, Math.min(1, y / maxY));
+      scrollFraction.set(Math.max(0, Math.min(1, y / maxY)));
     },
     [height, scrollFraction],
   );
@@ -538,8 +585,6 @@ export default function Library() {
     () => buildGrid(filteredPhotos, family),
     [filteredPhotos, family],
   );
-
-  // Keep refs in sync so drag gesture callbacks always see fresh values
   gridItemsRef.current = gridItems;
   columnsRef.current = columns;
   tileSizeRef.current = tileSize;
@@ -550,7 +595,7 @@ export default function Library() {
     [gridItems, columns, tileSize, headerHeight],
   );
 
-  const scrollBarContainerH = height - headerHeight - (insets.bottom + 90);
+  const scrollBarContainerH = height - headerHeight - (insets.bottom + 94);
   const displayTitle =
     sectionTitle ??
     (family === "all" ? "All Photos" : family.charAt(0).toUpperCase() + family.slice(1));
@@ -560,13 +605,13 @@ export default function Library() {
   const selectToolbarBottom = insets.bottom + 80;
 
   const toolbarAnimStyle = useAnimatedStyle(() => ({
-    transform: [{ translateY: toolbarOffset.value }],
-    opacity: toolbarOpacity.value,
+    transform: [{ translateY: toolbarOffset.get() }],
+    opacity: toolbarOpacity.get(),
   }));
 
   const gridAnimStyle = useAnimatedStyle(() => ({
-    transform: [{ scale: gridScale.value }],
-    opacity: gridOpacity.value,
+    transform: [{ scale: gridScale.get() }],
+    opacity: gridOpacity.get(),
   }));
 
   if (permission === "undetermined") {
@@ -611,25 +656,9 @@ export default function Library() {
         <EmptyState
           icon="images-outline"
           title="No photos yet"
-          body="When you add photos to this device, they'll appear here. Tap any empty space to refresh."
-        />
-      </View>
-    );
-  }
-
-  if (filteredPhotos.length === 0) {
-    return (
-      <View style={[styles.fill, { backgroundColor: colors.background }]}>
-        <TopGlassBar title="Library" />
-        <EmptyState
-          icon={mediaFilter === "video" ? "videocam-outline" : "image-outline"}
-          title={`No ${mediaFilter}s found`}
-          body="Try a different filter or add more media to this device."
-          actionLabel="Show All"
-          onAction={() => {
-            setMediaFilter("all");
-            AsyncStorage.setItem(MEDIA_FILTER_KEY, "all").catch(() => {});
-          }}
+          body="When you add photos to this device, they'll appear here."
+          actionLabel="Refresh"
+          onAction={handleRefresh}
         />
       </View>
     );
@@ -637,41 +666,54 @@ export default function Library() {
 
   return (
     <View style={[styles.fill, { backgroundColor: colors.background }]}>
-      <GestureDetector gesture={composed}>
-        <Animated.View style={[styles.fill, gridAnimStyle]}>
-          <PhotoGrid
-            listRef={gridRef}
-            photos={filteredPhotos}
-            family={family}
-            onPressPhoto={onPressPhoto}
-            onLongPressPhoto={onLongPressPhoto}
-            onToggleSelect={toggleSelect}
-            onEndReached={loadMore}
-            contentTopPadding={headerHeight}
-            contentBottomPadding={
-              dockClearance + (inSelectMode ? TOOLBAR_HEIGHT + 12 : 0)
-            }
-            selectedIds={selectedIds}
-            favoriteIds={favoriteIds}
-            inSelectMode={inSelectMode}
-            scrollEnabled={!inSelectMode}
-            onSectionChange={handleSectionChange}
-            onScrollY={handleScrollY}
-            onContentHeight={handleContentHeight}
+      {filteredPhotos.length === 0 ? (
+        <View style={[styles.fill, { paddingTop: headerHeight }]}>
+          <EmptyState
+            icon={mediaFilter === "video" ? "videocam-outline" : "image-outline"}
+            title={`No ${mediaFilter}s found`}
+            body="Try a different filter or add more media to this device."
+            actionLabel="Show All"
+            onAction={() => {
+              setMediaFilter("all");
+              AsyncStorage.setItem(MEDIA_FILTER_KEY, "all").catch(() => {});
+            }}
           />
-        </Animated.View>
-      </GestureDetector>
+        </View>
+      ) : (
+        <GestureDetector gesture={composed}>
+          <Animated.View style={[styles.fill, gridAnimStyle]}>
+            <PhotoGrid
+              listRef={gridRef}
+              photos={filteredPhotos}
+              family={family}
+              onPressPhoto={onPressPhoto}
+              onLongPressPhoto={onLongPressPhoto}
+              onToggleSelect={toggleSelect}
+              onEndReached={loadMore}
+              contentTopPadding={headerHeight}
+              contentBottomPadding={
+                dockClearance + (inSelectMode ? TOOLBAR_HEIGHT + 12 : 0)
+              }
+              selectedIds={selectedIds}
+              favoriteIds={favoriteIds}
+              inSelectMode={inSelectMode}
+              onSectionChange={handleSectionChange}
+              onScrollY={handleScrollY}
+              onContentHeight={handleContentHeight}
+              refreshing={refreshing}
+              onRefresh={handleRefresh}
+            />
+          </Animated.View>
+        </GestureDetector>
+      )}
 
-      {/* Top bar — swaps between normal and select mode */}
       <View style={styles.topBlock} pointerEvents="box-none">
         {inSelectMode ? (
-          <View
+          <GlassView
+            intensity={85}
             style={[
               styles.selectBar,
-              {
-                paddingTop: insets.top + 6,
-                backgroundColor: colors.background,
-              },
+              { paddingTop: insets.top + 8, borderBottomColor: colors.glassBorder },
             ]}
           >
             <Pressable
@@ -697,50 +739,156 @@ export default function Library() {
                 {selectedCount === filteredPhotos.length ? "None" : "All"}
               </Text>
             </Pressable>
-          </View>
+          </GlassView>
         ) : (
           <>
-            <TopGlassBar title={displayTitle} subtitle={displaySub} />
-            <View style={[styles.chipsRow, { backgroundColor: colors.background }]}>
-              {MEDIA_FILTERS.map((f) => {
-                const active = mediaFilter === f.key;
-                return (
+            <TopGlassBar
+              title={displayTitle}
+              subtitle={displaySub}
+              right={
+                <View style={styles.headerActions}>
                   <Pressable
-                    key={f.key}
                     onPress={() => {
                       Haptics.selectionAsync();
-                      setMediaFilter(f.key);
-                      AsyncStorage.setItem(MEDIA_FILTER_KEY, f.key).catch(() => {});
+                      setSortAsc((v) => !v);
                     }}
+                    accessibilityRole="button"
+                    accessibilityLabel={
+                      sortAsc ? "Sort newest first" : "Sort oldest first"
+                    }
+                    hitSlop={8}
                     style={[
-                      styles.chip,
-                      { backgroundColor: active ? colors.accent : colors.accentMuted },
+                      styles.headerPillBtn,
+                      { backgroundColor: colors.accentMuted },
+                    ]}
+                  >
+                    <Ionicons
+                      name={sortAsc ? "arrow-up-outline" : "arrow-down-outline"}
+                      size={16}
+                      color={colors.text}
+                    />
+                  </Pressable>
+                  <Pressable
+                    onPress={() => router.push("/settings")}
+                    accessibilityRole="button"
+                    accessibilityLabel="Open settings"
+                    hitSlop={8}
+                    style={[
+                      styles.headerPillBtn,
+                      { backgroundColor: colors.accentMuted },
+                    ]}
+                  >
+                    <Ionicons name="settings-outline" size={16} color={colors.text} />
+                  </Pressable>
+                  <Pressable
+                    onPress={() => enterSelectMode()}
+                    hitSlop={8}
+                    style={[
+                      styles.headerPillTextBtn,
+                      { backgroundColor: colors.accentMuted },
                     ]}
                   >
                     <Text
                       style={[
-                        typography.subhead,
-                        {
-                          color: active ? colors.background : colors.textSecondary,
-                        },
+                        typography.footnote,
+                        { color: colors.text, fontWeight: "600" },
                       ]}
                     >
-                      {f.label}
+                      Select
                     </Text>
                   </Pressable>
-                );
-              })}
-            </View>
+                </View>
+              }
+            />
+            <GlassView
+              intensity={80}
+              style={[styles.chipsStrip, { borderBottomColor: colors.glassBorder }]}
+            >
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={styles.chipsContent}
+              >
+                {MEDIA_FILTERS.map((f) => {
+                  const active = mediaFilter === f.key;
+                  return (
+                    <Pressable
+                      key={f.key}
+                      onPress={() => {
+                        Haptics.selectionAsync();
+                        setMediaFilter(f.key);
+                        AsyncStorage.setItem(MEDIA_FILTER_KEY, f.key).catch(() => {});
+                      }}
+                      style={[
+                        styles.chip,
+                        { backgroundColor: active ? colors.accent : colors.accentMuted },
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.chipLabel,
+                          { color: active ? colors.background : colors.textSecondary },
+                        ]}
+                      >
+                        {f.label}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+
+                <View
+                  style={[styles.chipDivider, { backgroundColor: colors.separator }]}
+                />
+
+                <View
+                  style={[styles.densityGroup, { backgroundColor: colors.accentMuted }]}
+                >
+                  {FAMILY_LABELS.map((item) => {
+                    const active = family === item.key;
+                    return (
+                      <Pressable
+                        key={item.key}
+                        onPress={() => {
+                          const order: LayoutFamily[] = [
+                            "years",
+                            "months",
+                            "days",
+                            "all",
+                          ];
+                          const dir =
+                            order.indexOf(item.key) >= order.indexOf(family)
+                              ? "in"
+                              : "out";
+                          switchFamily(item.key, dir);
+                        }}
+                        style={[
+                          styles.densityPill,
+                          active && { backgroundColor: colors.surfaceElevated },
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.densityText,
+                            { color: active ? colors.text : colors.textSecondary },
+                          ]}
+                        >
+                          {item.label}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              </ScrollView>
+            </GlassView>
           </>
         )}
       </View>
 
-      {/* Bulk action toolbar */}
       <Animated.View
         style={[styles.toolbar, { bottom: selectToolbarBottom }, toolbarAnimStyle]}
         pointerEvents={inSelectMode ? "box-none" : "none"}
       >
-        <GlassView intensity={80} bordered style={styles.toolbarInner}>
+        <GlassView intensity={85} bordered style={styles.toolbarInner}>
           <ToolbarBtn
             icon="share-outline"
             label="Share"
@@ -749,18 +897,18 @@ export default function Library() {
             color={colors.text}
           />
           <ToolbarBtn
-            icon="add-circle-outline"
-            label="Add"
+            icon="folder-outline"
+            label="Album"
             onPress={addToAlbumSelected}
             disabled={!hasSelection}
             color={colors.text}
           />
           <ToolbarBtn
             icon={allSelectedFavorited ? "heart" : "heart-outline"}
-            label={allSelectedFavorited ? "Unfavorite" : "Favorite"}
+            label={allSelectedFavorited ? "Unfav" : "Fav"}
             onPress={favoriteSelected}
             disabled={!hasSelection}
-            color={allSelectedFavorited ? "#FF375F" : colors.text}
+            color={allSelectedFavorited ? semantic.favorite : colors.text}
           />
           <ToolbarBtn
             icon="archive-outline"
@@ -781,13 +929,12 @@ export default function Library() {
             label="Delete"
             onPress={deleteSelected}
             disabled={!hasSelection}
-            color={hasSelection ? "#FF453A" : colors.textTertiary}
+            color={hasSelection ? semantic.delete : colors.textTertiary}
           />
         </GlassView>
       </Animated.View>
 
-      {/* Pullable scrollbar — hidden in select mode */}
-      {!inSelectMode && (
+      {!inSelectMode && filteredPhotos.length > 0 && (
         <FastScrollBar
           scrollFraction={scrollFraction}
           containerHeight={scrollBarContainerH}
@@ -826,7 +973,7 @@ function ToolbarBtn({
         pressed && { opacity: 0.55 },
       ]}
     >
-      <Ionicons name={icon} size={24} color={color} />
+      <Ionicons name={icon} size={22} color={color} />
       <Text style={[styles.toolbarLabel, { color }]} numberOfLines={1}>
         {label}
       </Text>
@@ -836,11 +983,22 @@ function ToolbarBtn({
 
 const styles = StyleSheet.create({
   fill: { flex: 1 },
-  topBlock: {
-    position: "absolute",
-    top: 0,
-    left: 0,
-    right: 0,
+  topBlock: { position: "absolute", top: 0, left: 0, right: 0 },
+  headerActions: { flexDirection: "row", alignItems: "center", gap: 8, marginBottom: 4 },
+  headerPillBtn: {
+    minWidth: 32,
+    minHeight: 32,
+    borderRadius: 16,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  headerPillTextBtn: {
+    minHeight: 32,
+    paddingHorizontal: 13,
+    paddingVertical: 6,
+    borderRadius: 16,
+    alignItems: "center",
+    justifyContent: "center",
   },
   selectBar: {
     flexDirection: "row",
@@ -848,54 +1006,68 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingBottom: 12,
     borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: "rgba(128,128,128,0.2)",
   },
-  selectBarSide: {
-    width: 70,
+  selectBarSide: { width: 70 },
+  chipsStrip: {
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    minHeight: CHIPS_H,
   },
-  chipsRow: {
+  chipsContent: {
     flexDirection: "row",
-    gap: 8,
+    alignItems: "center",
     paddingHorizontal: 16,
-    paddingTop: 10,
-    paddingBottom: 10,
+    paddingVertical: 8,
+    gap: 8,
   },
   chip: {
-    paddingHorizontal: 16,
-    height: 30,
+    paddingHorizontal: 14,
+    minHeight: 30,
+    paddingVertical: 5,
     borderRadius: 15,
     alignItems: "center",
     justifyContent: "center",
   },
+  chipLabel: { fontSize: 13, fontWeight: "600" },
+  chipDivider: { width: 1, height: 18, marginHorizontal: 2 },
+  densityGroup: {
+    flexDirection: "row",
+    padding: 3,
+    borderRadius: 15,
+    minHeight: 30,
+    alignItems: "center",
+    gap: 2,
+  },
+  densityPill: {
+    paddingHorizontal: 10,
+    minHeight: 24,
+    paddingVertical: 3,
+    borderRadius: 12,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  densityText: { fontSize: 12, fontWeight: "700" },
   loadingWrap: {
     flex: 1,
     alignItems: "center",
     justifyContent: "center",
     paddingBottom: 80,
   },
-  toolbar: {
-    position: "absolute",
-    left: 16,
-    right: 16,
-  },
+  toolbar: { position: "absolute", left: 12, right: 12 },
   toolbarInner: {
     flexDirection: "row",
     justifyContent: "space-around",
     alignItems: "center",
     paddingVertical: 10,
-    borderRadius: 22,
+    borderRadius: 24,
     borderCurve: "continuous",
   },
   toolbarBtn: {
     alignItems: "center",
     justifyContent: "center",
     gap: 3,
-    paddingHorizontal: 10,
+    paddingHorizontal: 6,
     paddingVertical: 4,
-    minWidth: 56,
+    minWidth: 50,
   },
-  toolbarLabel: {
-    fontSize: 10,
-    fontWeight: "600",
-  },
+  toolbarLabel: { fontSize: 10, fontWeight: "600" },
 });

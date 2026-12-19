@@ -18,6 +18,7 @@ import { GlassView } from "../../src/components/GlassView";
 import { usePhotos, type Photo } from "../../src/hooks/usePhotos";
 import { usePeople } from "../../src/hooks/usePeople";
 import { photoToParams } from "../../src/utils/photoParams";
+import { setViewerSession } from "../../src/services/viewerSession";
 
 const COLUMNS = 3;
 
@@ -27,7 +28,8 @@ export default function PersonScreen() {
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
   const { photos } = usePhotos();
-  const { persons, renamePerson, mergePerson, reload } = usePeople(photos);
+  const { persons, renamePerson, mergePerson, removePersonPhotos, reload } =
+    usePeople(photos);
 
   const [editing, setEditing] = useState(false);
   const [nameInput, setNameInput] = useState("");
@@ -110,16 +112,16 @@ export default function PersonScreen() {
       `Are you sure you want to remove ${selectedIds.size} photo(s) from this person?`,
       [
         { text: "Cancel", style: "cancel" },
-        { 
-          text: "Remove", 
+        {
+          text: "Remove",
           style: "destructive",
           onPress: async () => {
             await removePersonPhotos(id, Array.from(selectedIds));
             setInSelectMode(false);
             setSelectedIds(new Set());
-          }
-        }
-      ]
+          },
+        },
+      ],
     );
   }, [id, selectedIds, removePersonPhotos]);
 
@@ -136,8 +138,19 @@ export default function PersonScreen() {
             toggleSelect(item.id);
           }}
           onPress={() => {
-            if (inSelectMode) toggleSelect(item.id);
-            else router.push({ pathname: "/photo/[id]", params: { ...photoToParams(item) } });
+            if (inSelectMode) {
+              toggleSelect(item.id);
+            } else {
+              setViewerSession({
+                photos: personPhotos,
+                title: displayName,
+                mode: "collection",
+              });
+              router.push({
+                pathname: "/photo/[id]",
+                params: { ...photoToParams(item) },
+              });
+            }
           }}
           style={{ width: tileSize, height: tileSize, padding: 1 }}
         >
@@ -155,7 +168,7 @@ export default function PersonScreen() {
         </Pressable>
       );
     },
-    [tileSize, inSelectMode, selectedIds, toggleSelect],
+    [tileSize, inSelectMode, selectedIds, toggleSelect, personPhotos, displayName],
   );
 
   if (!person) {
@@ -209,7 +222,9 @@ export default function PersonScreen() {
               <Text style={[typography.body, { color: colors.accent }]}>Cancel</Text>
             </Pressable>
             <View style={styles.titleArea}>
-              <Text style={[typography.headline, { color: colors.text, textAlign: "center" }]}>
+              <Text
+                style={[typography.headline, { color: colors.text, textAlign: "center" }]}
+              >
                 {selectedIds.size > 0 ? `${selectedIds.size} Selected` : "Select Photos"}
               </Text>
             </View>
@@ -262,7 +277,11 @@ export default function PersonScreen() {
               </Text>
             </View>
 
-            <Pressable onPress={() => setInSelectMode(true)} hitSlop={12} style={styles.backBtn}>
+            <Pressable
+              onPress={() => setInSelectMode(true)}
+              hitSlop={12}
+              style={styles.backBtn}
+            >
               <Text style={[typography.body, { color: colors.accent }]}>Select</Text>
             </Pressable>
           </>
@@ -276,11 +295,13 @@ export default function PersonScreen() {
             disabled={selectedIds.size === 0}
             style={({ pressed }) => [
               styles.toolbarBtn,
-              { opacity: selectedIds.size === 0 ? 0.4 : pressed ? 0.7 : 1 }
+              { opacity: selectedIds.size === 0 ? 0.4 : pressed ? 0.7 : 1 },
             ]}
           >
             <Ionicons name="person-remove" size={20} color="#FF453A" />
-            <Text style={[typography.subhead, { color: "#FF453A", marginLeft: 8 }]}>Not This Person</Text>
+            <Text style={[typography.subhead, { color: "#FF453A", marginLeft: 8 }]}>
+              Not This Person
+            </Text>
           </Pressable>
         </View>
       )}

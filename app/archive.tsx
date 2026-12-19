@@ -15,9 +15,12 @@ import * as Haptics from "expo-haptics";
 import * as LocalAuthentication from "expo-local-authentication";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { usePhotos, type Photo } from "../src/hooks/usePhotos";
+import { useSettings } from "../src/hooks/useSettings";
 import { useTheme } from "../src/theme/ThemeProvider";
 import { GlassView } from "../src/components/GlassView";
 import { EmptyState } from "../src/components/EmptyState";
+import { photoToParams } from "../src/utils/photoParams";
+import { setViewerSession } from "../src/services/viewerSession";
 
 const COLS = 3;
 
@@ -25,6 +28,7 @@ export default function ArchiveScreen() {
   const { colors, typography } = useTheme();
   const insets = useSafeAreaInsets();
   const { archivedPhotos, unarchivePhoto, moveToRecentlyDeletedBulk } = usePhotos();
+  const { settings, loaded: settingsLoaded } = useSettings();
   const { width } = useWindowDimensions();
   const [unlocked, setUnlocked] = useState(false);
   const didAttempt = useRef(false);
@@ -32,8 +36,12 @@ export default function ArchiveScreen() {
   const [selecting, setSelecting] = useState(false);
 
   useEffect(() => {
-    if (didAttempt.current) return;
+    if (!settingsLoaded || didAttempt.current) return;
     didAttempt.current = true;
+    if (!settings.lockArchive) {
+      setUnlocked(true);
+      return;
+    }
     (async () => {
       try {
         const hasHW = await LocalAuthentication.hasHardwareAsync();
@@ -53,7 +61,7 @@ export default function ArchiveScreen() {
         setUnlocked(true);
       }
     })();
-  }, []);
+  }, [settingsLoaded, settings.lockArchive]);
 
   const tileSize = width / COLS;
 
@@ -137,8 +145,19 @@ export default function ArchiveScreen() {
       return (
         <Pressable
           onPress={() => {
-            if (selecting) toggleSelect(item.id);
-            else enterSelect(item.id);
+            if (selecting) {
+              toggleSelect(item.id);
+            } else {
+              setViewerSession({
+                photos: archivedPhotos,
+                title: "Archive",
+                mode: "archive",
+              });
+              router.push({
+                pathname: "/photo/[id]",
+                params: { ...photoToParams(item) },
+              });
+            }
           }}
           onLongPress={() => {
             if (!selecting) enterSelect(item.id);
@@ -170,7 +189,7 @@ export default function ArchiveScreen() {
         </Pressable>
       );
     },
-    [selecting, selected, tileSize, toggleSelect, enterSelect],
+    [selecting, selected, tileSize, toggleSelect, enterSelect, archivedPhotos],
   );
 
   const hasSelection = selected.size > 0;
